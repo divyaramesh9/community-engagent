@@ -1,0 +1,175 @@
+"""Hybrid civic event ranking.
+
+Install numpy, onnxruntime, and tokenizers. Supply the directories containing
+model.onnx and tokenizer.json for all-MiniLM-L6-v2 and
+cross-encoder/ms-marco-MiniLM-L-6-v2 to HybridRanker, then pass it as ranker=
+to event_retrieval.search_events. Reuse the ranker across searches.
+"""
+from collections import Counter, defaultdict
+from functools import lru_cache
+from html import unescape
+from math import isfinite, log
+from pathlib import Path
+
+import numpy as np
+import onnxruntime as ort
+from tokenizers import Tokenizer
+
+from event_retrieval import STOP_WORDS, phrase, words
+
+DEFAULT_MIN_RELEVANCE = -5.0
+
+
+class Model:
+    def __init__(self, directory, length):
+        directory = Path(directory)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 2
+        self.session = ort.InferenceSession(str(directory / "model.onnx"), sess_options=options, providers=["CPUExecutionProvider"])
+        self.inputs = [item.name for item in self.session.get_inputs()]
+        self.tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
+        self.tokenizer.enable_truncation(max_length=length)
+        self.tokenizer.enable_padding(pad_id=self.tokenizer.token_to_id("[PAD]"), pad_token="[PAD]")
+
+    def run(self, items):
+        tokens = self.tokenizer.encode_batch(items)
+        inputs = {
+            "input_ids": np.array([t.ids for t in tokens], dtype=np.int64),
+            "attention_mask": np.array([t.attention_mask for t in tokens], dtype=np.int64),
+            "token_type_ids": np.array([t.type_ids for t in tokens], dtype=np.int64),
+        }
+        output = self.session.run(None, {key: inputs[key] for key in self.inputs})[0]
+        return output, inputs["attention_mask"]
+
+    def embed(self, items):
+        embeddings = []
+        for offset in range(0, len(items), 32):
+            hidden, mask = self.run(items[offset:offset + 32])
+            vectors = (hidden * mask[:, :, None]).sum(axis=1) / mask.sum(axis=1, keepdims=True)
+            embeddings.append(vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12))
+        return np.vstack(embeddings)
+
+
+def plain(value):
+    return " ".join(unescape(value or "").split())
+
+
+def bm25(token_lists, query):
+    document_counts = [Counter(tokens) for tokens in token_lists]
+    avg_length = np.mean([len(tokens) for tokens in token_lists]) or 1
+    scores = np.zeros(len(token_lists))
+    for term in set(words(query)) - STOP_WORDS:
+        df = sum(term in counts for counts in document_counts)
+        if not df:
+            continue
+        idf = log(1 + (len(token_lists) - df + 0.5) / (df + 0.5))
+        for i, counts in enumerate(document_counts):
+            count = counts[term]
+            if count:
+                scores[i] += idf * count * 2.2 / (count + 1.2 * (0.25 + 0.75 * len(token_lists[i]) / avg_length))
+    return scores
+
+
+def series_key(event):
+    """Group repeated dates at the same place for the same organizer."""
+    organizer = phrase(event.get("organizer"))
+    location = phrase(
+        event.get("street_address") or event.get("venue_name")
+        or event.get("location_text") or event.get("borough")
+    )
+    if not organizer and not location:
+        return (event["event_id"],)
+    return phrase(event["title"]), organizer, location
+
+
+def occurrence_options(events):
+    """Return distinct eligible time slots in chronological order."""
+    fields = ("start_date", "start_time", "end_date", "end_time", "timezone")
+    options = {}
+    for event in sorted(events, key=lambda e: (
+        e["start_date"], e["start_time"] or "99:99", e["event_id"]
+    )):
+        schedule = tuple(event[field] for field in fields)
+        options.setdefault(schedule, {
+            "event_id": event["event_id"],
+            **{field: event[field] for field in fields},
+            "registration_url": event["registration_url"],
+        })
+    return list(options.values())
+
+
+class HybridRanker:
+    """Recommend up to eight distinct events, each with eligible time slots."""
+
+    def __init__(
+        self, encoder_dir, reranker_dir, *, min_relevance=DEFAULT_MIN_RELEVANCE,
+        topical_query=None,
+    ):
+        if not isfinite(min_relevance):
+            raise ValueError("min_relevance must be finite")
+        self.encoder = Model(encoder_dir, 256)
+        self.reranker = Model(reranker_dir, 384)
+        self.min_relevance = min_relevance
+        self.topical_query = topical_query
+        self._embed_documents = lru_cache(maxsize=4)(self.encoder.embed)
+
+    def __call__(self, query, events, limit):
+        return self.rank_candidates(query, events, min(limit, 8))
+
+    def rank_candidates(self, query, events, limit):
+        """Expose ranked backups for hard filters that run after scoring."""
+        if not query.strip() or not events or not limit:
+            return []
+        topic = (self.topical_query(query) if self.topical_query else query) or query
+        topic = topic.strip() or query
+        documents = tuple(
+            f'{plain(e["title"])}. {plain(e["description"])}' for e in events
+        )
+        unique_documents = tuple(dict.fromkeys(documents))
+        vectors = dict(zip(unique_documents, self._embed_documents(unique_documents)))
+        query_vector = self.encoder.embed([topic])[0]
+        semantic = np.array([vectors[document] @ query_vector for document in documents])
+        lexical = (
+            2 * bm25([words(e["title"]) for e in events], topic)
+            + bm25([words(e["description"]) for e in events], topic)
+            + bm25([words(e.get("organizer")) for e in events], topic)
+        )
+        keys = [series_key(e) for e in events]
+        series = defaultdict(list)
+        for key, event in zip(keys, events):
+            series[key].append(event)
+        fused = Counter()
+        representatives = {}
+        for scores in (lexical, semantic):
+            seen = set()
+            for index in np.argsort(-scores, kind="stable"):
+                key = keys[index]
+                if key not in seen:
+                    seen.add(key)
+                    fused[key] += 1 / (60 + len(seen))
+                    representatives.setdefault(key, int(index))
+                if len(seen) == 50:
+                    break
+
+        ordered_keys = sorted(fused, key=lambda key: (-fused[key], representatives[key]))
+        candidates = [representatives[key] for key in ordered_keys[:50]]
+
+        logits = []
+        for offset in range(0, len(candidates), 16):
+            pairs = [
+                (query, f'{documents[i]} Organizer: {plain(events[i].get("organizer"))}')
+                for i in candidates[offset:offset + 16]
+            ]
+            output, _ = self.reranker.run(pairs)
+            logits.extend(output.reshape(-1).tolist())
+        ranked = sorted(zip(candidates, logits), key=lambda pair: -pair[1])
+        results = [
+            dict(events[i], score=score)
+            for i, score in ranked
+            if isfinite(score) and score > self.min_relevance
+        ][:limit]
+        for event in results:
+            options = occurrence_options(series[series_key(event)])
+            event["occurrences"] = options
+            event["occurrence_count"] = len(options)
+        return results

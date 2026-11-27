@@ -1,0 +1,810 @@
+"""Run: python3 -m pip install lxml python-dateutil && python3 scrape_events.py
+Requires Python 3.11+ and curl. All dates/times represent NYC local time.
+Refreshes published listings from the selected public calendars.
+"""
+import argparse
+import concurrent.futures
+import html as entities
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+from urllib.parse import urljoin, urlsplit
+from zoneinfo import ZoneInfo
+
+from dateutil.parser import parse
+from lxml import etree, html
+
+from event_retrieval import event_mode, event_setting
+from event_metadata import SCHEMA as ENRICHMENT_SCHEMA, enrich_catalog, fingerprint
+from gemini_client import ADDRESS_PREFIX, DEFAULT_MODEL
+from difflib import SequenceMatcher
+import unicodedata
+
+
+NY = ZoneInfo("America/New_York")
+TODAY = datetime.now(NY).date()
+_source_dir = Path(__file__).resolve().parent
+DB = (_source_dir.parent if _source_dir.name == "code" else _source_dir) / "data" / "events.sqlite"
+
+def fetch(url):
+    response = subprocess.run(["curl", "-fsSL", "--max-time", "35", url],
+                              capture_output=True, check=True)
+    return html.fromstring(response.stdout.decode("utf-8", errors="replace"))
+
+
+def text(node):
+    return " ".join(node.text_content().split())
+
+
+def first(node, xpath):
+    matches = node.xpath(xpath)
+    return text(matches[0]) if matches else None
+
+
+def cls(name):
+    return f'.//*[contains(concat(" ",normalize-space(@class)," "), " {name} ")]'
+
+
+def pages(url):
+    seen = set()
+    while url and url not in seen:
+        seen.add(url)
+        doc = fetch(url)
+        yield doc
+        links = doc.xpath('//a[@rel="next"]/@href | //li[contains(@class,"pager__item--next")]/a/@href')
+        url = urljoin(url, links[0]) if links else None
+
+
+def record(title, url, day, kind, **fields):
+    return dict(title=title, source_url=url, start_date=parse(day).date().isoformat(),
+                event_type=kind, **fields)
+
+
+def clock(value):
+    return parse(value).strftime("%H:%M") if value else None
+
+
+def category(title, default):
+    for pattern, kind in [(r"restoration|clean.?up|volunteer shift","volunteer_shift"),
+                          (r"town hall","town_hall"), (r"hearing","hearing"),
+                          (r"training|workshop|know your rights","workshop"),
+                          (r"rally|protest|march for|kick ice","protest"),
+                          (r"office hours","office_hours")]:
+        if re.search(pattern,title,re.I):
+            return kind
+    return default
+
+
+def card_fields(card, base):
+    """Read labeled microdata and explicit registration links within this listing."""
+    def prop(name):
+        nodes = card.xpath('.//*[@itemprop=$name]', name=name)
+        if len(nodes) == 1:
+            node = nodes[0]
+            return node.get("content") or node.get("href") or text(node) or None
+        return None
+
+    fields = {"street_address": prop("streetAddress")}
+    venues = card.xpath('.//*[@itemprop="location"]//*[@itemprop="name"]')
+    if len(venues) == 1:
+        fields["venue_name"] = venues[0].get("content") or text(venues[0])
+    urls = {urljoin(base, a.get("href")) for a in card.xpath('.//a[@href]')
+            if normalize(text(a)) in {"register", "register here", "sign up", "rsvp", "registration"}}
+    if len(urls) == 1:
+        link = urls.pop()
+        if urlsplit(link).scheme in {"http", "https"}:
+            fields["registration_url"] = link
+    return {key: value for key, value in fields.items() if value}
+
+
+def squarespace(url, source, borough):
+    doc = fetch(url)
+    for card in doc.xpath(cls("eventlist-event--upcoming")):
+        link = card.xpath(cls("eventlist-title-link"))[0]
+        title = text(link)
+        desc = first(card,cls("eventlist-description")) or first(card,cls("eventlist-excerpt"))
+        if source == "Forest Park Trust" and not re.search(r"restoration|volunteer|stewardship|clean.?up",title,re.I):
+            continue
+        times = card.xpath('.//time[@datetime]')
+        start = first(card,cls("event-time-localized-start"))
+        end = first(card,cls("event-time-localized-end"))
+        yield record(title,urljoin(url,link.get("href")),times[0].get("datetime"),
+                     category(title,"community_event"), description=desc,organizer=source,
+                     start_time=clock(start),end_time=clock(end),end_date=times[-1].get("datetime")[:10],
+                     location_text=first(card,cls("eventlist-meta-address")),borough=borough, **card_fields(card, url))
+
+
+def council(url, source, borough):
+    for link in fetch(url).xpath('//a[contains(@id,"hypMeetingDetail")]'):
+        cells = [text(c) for c in link.xpath('ancestor::tr[1]/td')]
+        name,day,_,time,venue,topic = cells[:6]
+        deferred = not re.search(r"\d",time)
+        yield record(name,urljoin(url,link.get("href")),day,"public_meeting",
+                     description=topic or None, organizer=name, location_text=venue or None, venue_name=venue or None,
+                     start_time=None if deferred else clock(time),status="unconfirmed" if deferred else "scheduled")
+
+
+def structured_place(event, base):
+    places = event.get("location") or []
+    places = places if isinstance(places, list) else [places]
+    physical = [p for p in places if isinstance(p, dict) and p.get("@type") != "VirtualLocation"]
+    remote = any(isinstance(p, dict) and p.get("@type") == "VirtualLocation" for p in places)
+    loc = physical[0] if len(physical) == 1 else {}
+    addr = loc.get("address") or {}
+    street = addr.get("streetAddress") if isinstance(addr, dict) else addr
+    locality = addr.get("addressLocality") if isinstance(addr, dict) else None
+    mode = str(event.get("eventAttendanceMode", "")).split("/")[-1]
+    mode = {"OnlineEventAttendanceMode": "online", "OfflineEventAttendanceMode": "in_person",
+            "MixedEventAttendanceMode": "hybrid"}.get(mode)
+    offers = event.get("offers") or []
+    offers = offers if isinstance(offers, list) else [offers]
+    urls = {urljoin(base, o["url"]) for o in offers if isinstance(o, dict) and isinstance(o.get("url"), str)}
+    registration = next(iter(urls)) if len(urls) == 1 else None
+    if registration and urlsplit(registration).scheme not in {"https", "http"}:
+        registration = None
+    return dict(location_text=", ".join(filter(None, [loc.get("name"), street, locality])) or
+                next((p for p in places if isinstance(p, str)), None),
+                venue_name=loc.get("name"), street_address=street, registration_url=registration,
+                attendance_mode=mode or ("hybrid" if remote and physical else "online" if remote else None))
+
+
+def board(url, source, borough):
+    doc = fetch(url)
+    for script in doc.xpath('//script[@type="application/ld+json"]/text()'):
+        entries = json.loads(script)
+        if isinstance(entries, dict) and "@graph" in entries:
+            entries = entries["@graph"]
+        for e in entries if isinstance(entries,list) else [entries]:
+            if not isinstance(e, dict) or e.get("@type") != "Event" or "office closed" in e["name"].lower():
+                continue
+            title = entities.unescape(e["name"])
+            desc = entities.unescape(e.get("description") or "")
+            published_status = (e.get("eventStatus") or "").lower()
+            status = "scheduled"
+            if "cancel" in (title.lower() + published_status):
+                status = "cancelled"
+            elif "postpon" in published_status:
+                status = "unconfirmed"
+            yield record(title,e["url"],e["startDate"],category(title,"public_meeting"),
+                         organizer=source,borough=borough,description=text(html.fromstring(desc)) if desc.strip() else None,
+                         **structured_place(e, url),
+                         start_time=e["startDate"][11:16] or None,end_time=(e.get("endDate") or "")[11:16] or None,
+                         end_date=(e.get("endDate") or "")[:10] or None,
+                         status=status)
+
+
+def hope(url, source, borough):
+    for doc in pages(url):
+        for card in doc.xpath(cls("views-row")):
+            links = card.xpath('.//h3//a')
+            if not links or not first(card,cls("date")):
+                continue
+            link = links[0]
+            day = first(card,cls("date")).strip(" |")
+            hours = (first(card,cls("time")) or "").split(" - ")
+            place = first(card,cls("field--name-field-areas")+"//a")
+            yield record(text(link),urljoin(url,link.get("href")),day,"volunteer_shift",
+                         description=("Serving: " + ", ".join(text(a) for a in card.xpath(cls("field--name-field-populations")+"//a"))) if card.xpath(cls("field--name-field-populations")+"//a") else None,
+                         key=link.get("href")+"|"+day+"|"+hours[0], organizer=first(card,cls("affiliate")),
+                         start_time=clock(hours[0]), end_time=clock(hours[1]) if len(hours)>1 else None,
+                         location_text=place,borough=place, **card_fields(card, url))
+
+
+def cares(url, source, borough):
+    seen = set()
+    while url:
+        doc = fetch(url)
+        links = set(doc.xpath('//*[@data-occurrence_state]//a[h2]/@href'))
+        if not links - seen:
+            break
+        seen.update(links)
+        for card in doc.xpath('//*[@data-occurrence_state]'):
+            link = card.xpath('.//a[h2]')[0]
+            info = [text(p) for p in card.xpath('.//p[contains(@class,"flex-1")]')]
+            hours = (first(card,'.//time') or "").split("-")
+            yield record(text(link),urljoin(url,link.get("href")),re.search(r"[A-Za-z]{3} [A-Za-z]{3} \d{1,2} \d{4}", info[1])[0],"volunteer_shift",
+                         organizer=info[0],start_time=clock(hours[0]),end_time=clock(hours[-1]) if len(hours)>1 else None,
+                         borough=info[-1],location_text=info[-1],description=first(card,'.//p[contains(@class,"line-clamp-4")]'), **card_fields(card, url))
+        next_page = doc.xpath('//*[@data-page-index-in-endpoint-path]')
+        page = int(re.search(r'/search/(\d+)',url)[1])
+        url = re.sub(r'/search/\d+',f'/search/{page+1}',url) if next_page else None
+
+
+def library(url,source,borough):
+    for card in fetch(url).xpath(cls("event-content")):
+        link = card.xpath('./a')[0]
+        stamp = re.search(r'-(\d{8})-(\d{4}[ap]m)',link.get("href"))
+        if stamp:
+            dt = datetime.strptime("".join(stamp.groups()),"%Y%m%d%I%M%p")
+            yield record(text(link),urljoin(url,link.get("href")),dt.date().isoformat(),
+                         category(text(link),"civic_engagement"),start_time=dt.strftime("%H:%M"),borough=borough,
+                         description=first(card,'./p[last()]'),location_text=first(card,cls("location")), **card_fields(card, url))
+
+
+def bronx(url,source,borough):
+    urls = dict.fromkeys(fetch(url).xpath('//a[contains(@href,"/event/")]/@href'))
+    for address in urls:
+        doc = fetch(urljoin(url,address))
+        fields = {}
+        for row in doc.xpath('//tr[td[2]]'):
+            cells = row.xpath('./td')
+            fields[text(cells[0]).lower()] = text(cells[1])
+        title = (first(doc,'//title') or '').removesuffix(' - Bronx River Alliance')
+        if fields.get("date") and title and re.search(r"meeting|restoration|workshop|clean.?up|volunteer",title,re.I):
+            yield record(title,urljoin(url,address),fields["date"],category(title,"community_meeting"),
+                         organizer=source,borough=borough,location_text=fields.get("location"),
+                         street_address=fields.get("address"), venue_name=fields.get("venue"),
+                         description=next(iter(doc.xpath('//meta[@property="og:description"]/@content')),None),
+                         start_time=clock(fields.get("start time")),end_time=clock(fields.get("end time")))
+
+
+def senate(url,source,borough):
+    for doc in pages(url):
+        for link in doc.xpath(cls("c-event-name")+"//a"):
+            card = link.xpath('ancestor::*[contains(@class,"content__item")][1]')[0]
+            place = first(card,cls("c-location")) or ""
+            venue = first(card,cls("c-event-location")) or ""
+            if not re.search(r'brooklyn|bronx|queens|staten island|new york, *new york|forest hills|flushing|woodhaven|jamaica|astoria|manhattan',place,re.I):
+                continue
+            title = text(link)
+            if not re.search(r'town hall|constituent|office hours|workshop|forum|hearing|volunteer|civic',title,re.I):
+                continue
+            day = urlsplit(link.get("href")).path.split("/")[-2]
+            times = [text(t) for t in card.xpath('.//time')]
+            yield record(title,urljoin(url,link.get("href")),day.replace("-"," "),category(title,"civic_engagement"),
+                         organizer=first(card,cls("c-senator")),location_text=" ".join([venue,place]).strip(), venue_name=venue or None,
+                         start_time=clock(times[0]) if times else None,end_time=clock(times[1]) if len(times)>1 else None)
+
+
+SOURCES = [
+    ("NYC Council","https://legistar.council.nyc.gov/Calendar.aspx",council,None),
+    ("Brooklyn CB17","https://cbbrooklyn.cityofnewyork.us/cb17/events/list/",board,"Brooklyn"),
+    ("Manhattan CB4","https://cbmanhattan.cityofnewyork.us/cb4/events/list/",board,"Manhattan"),
+    ("Hope for New York","https://volunteer.hfny.org/",hope,None),
+    ("New York Cares","https://www.newyorkcares.org/api/search/1?html=true&variant=full",cares,None),
+    ("Brooklyn Public Library","https://www.bklynlibrary.org/event-series/civic-engagement",library,"Brooklyn"),
+    ("Bronx River Alliance","https://bronxriver.org/visit-the-river/calendar",bronx,"Bronx"),
+    ("Forest Park Trust","https://theforestparktrust.squarespace.com/events",squarespace,"Queens"),
+    ("Hands Off NYC","https://www.handsoffnyc.com/calendar",squarespace,None),
+    ("Riders Alliance","https://www.ridersalliance.org/events",squarespace,None),
+    ("NYS Senate","https://www.nysenate.gov/events/month",senate,None),
+]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    event_id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL CHECK (length(trim(title)) > 0),
+    description TEXT,
+    organizer TEXT,
+    event_type TEXT,
+    start_date TEXT NOT NULL,
+    start_time TEXT,
+    end_date TEXT,
+    end_time TEXT,
+    timezone TEXT NOT NULL DEFAULT 'America/New_York',
+    status TEXT NOT NULL DEFAULT 'scheduled',
+    attendance_mode TEXT,
+    setting TEXT,
+    location_text TEXT,
+    venue_name TEXT,
+    street_address TEXT,
+    borough TEXT,
+    registration_url TEXT
+);
+
+CREATE TABLE IF NOT EXISTS event_sources (
+    source_name TEXT NOT NULL,
+    source_occurrence_key TEXT NOT NULL,
+    event_id INTEGER NOT NULL REFERENCES events(event_id),
+    source_url TEXT NOT NULL,
+    last_checked_at TEXT NOT NULL,
+    PRIMARY KEY (source_name, source_occurrence_key)
+);
+
+CREATE INDEX IF NOT EXISTS events_by_date ON events(start_date, borough);
+CREATE INDEX IF NOT EXISTS sources_by_event ON event_sources(event_id);
+"""
+
+# These calendars expose a distinct upcoming-events section. Only infer
+# disappearance within the dates we actually observed on that calendar.
+UPCOMING_CALENDARS = {"Forest Park Trust", "Hands Off NYC", "Riders Alliance"}
+
+BROAD_LOCATIONS = {
+    "nyc", "new york", "new york city", "new york ny", "citywide",
+    "brooklyn", "manhattan", "queens", "bronx", "the bronx",
+    "staten island", "virtual", "online", "zoom", "tbd", "tba",
+}
+
+
+def normalize(value):
+    value = unicodedata.normalize("NFKC", value or "").casefold()
+    return " ".join(re.findall(r"\w+", value))
+
+
+def places(row):
+    """Use a named venue, street address, or specific published location."""
+    result = set()
+    for field in ("street_address", "venue_name", "location_text"):
+        value = normalize(row.get(field))
+        if not value or value in BROAD_LOCATIONS:
+            continue
+        if value == normalize(row.get("borough")):
+            continue
+        # Free-text locations can be just a neighborhood. Require evidence
+        # of a venue or address before using that field to merge events.
+        if field == "location_text" and not re.search(
+            r"\d|\b(park|library|center|centre|hall|school|church|plaza|"
+            r"auditorium|museum|avenue|street|boulevard|room|campus)\b", value
+        ):
+            continue
+        value = re.sub(r"\bstreet\b", "st", value)
+        value = re.sub(r"\bavenue\b", "ave", value)
+        value = re.sub(r"\bboulevard\b", "blvd", value)
+        result.add(value)
+    return result
+
+
+def find_match(db, source, row):
+    if not row.get("start_time") or not places(row):
+        return None
+
+    candidates = db.execute(
+        """
+        SELECT e.* FROM events AS e
+        WHERE e.start_date = ? AND e.start_time = ?
+          AND NOT EXISTS (
+              SELECT 1 FROM event_sources AS s
+              WHERE s.event_id = e.event_id AND s.source_name = ?
+          )
+        """,
+        (row["start_date"], row["start_time"], source),
+    )
+    matches = []
+    title = normalize(row["title"])
+    for candidate in candidates:
+        other = dict(candidate)
+        if not places(row).intersection(places(other)):
+            continue
+        other_title = normalize(other["title"])
+        # Protect similarly named committee districts, sessions, and shifts.
+        if re.findall(r"\d+", title) != re.findall(r"\d+", other_title):
+            continue
+        if SequenceMatcher(None, title, other_title).ratio() >= 0.90:
+            matches.append(other["event_id"])
+
+    # Leave ambiguous matches separate.
+    return matches[0] if len(matches) == 1 else None
+
+
+def normalize_location_fields(row):
+    """Pull a single published street address out of a combined location field."""
+    row = dict(row)
+    venue = re.sub(r"^event location:\s*", "", (row.get("venue_name") or "").strip(),
+                   flags=re.IGNORECASE)
+    if row.get("venue_name"):
+        row["venue_name"] = venue or None
+
+    location = re.sub(r"^event location:\s*", "", (row.get("location_text") or "").strip(),
+                      flags=re.IGNORECASE)
+    delimiter = r"[,;\n]|\s+[-–—]\s+"
+
+    def address_parts(value):
+        return [(value, None)] + [
+            (value[separator.end():].strip(), separator.start())
+            for separator in re.finditer(delimiter, value)
+        ]
+
+    addresses = {}
+    for value in (venue, location):
+        for part, _ in address_parts(value):
+            if match := ADDRESS_PREFIX.match(part):
+                address = match.group()
+                if re.search(r"\b(?:or|and) \d", address, re.IGNORECASE):
+                    return row
+                addresses.setdefault(normalize(address), address)
+    if len(addresses) != 1:
+        return row
+    address = next(iter(addresses.values()))
+    existing = row.get("street_address")
+    if existing and normalize(existing) != normalize(address):
+        return row
+    if not existing:
+        row["street_address"] = address
+    if ADDRESS_PREFIX.match(venue):
+        if not location:
+            row["location_text"] = row["venue_name"]
+        row["venue_name"] = None  # Room and floor instructions remain in location_text.
+    else:
+        for part, separator in address_parts(venue):
+            match = ADDRESS_PREFIX.match(part)
+            if separator is not None and match and normalize(match.group()) == normalize(address):
+                row["venue_name"] = venue[:separator].strip() or None
+                break
+    return row
+
+
+def backfill_location_fields(db):
+    """Normalize existing rows in place and preserve current enrichment labels."""
+    rows = db.execute("""
+        SELECT e.*, g.fingerprint AS cached_fingerprint
+        FROM events e LEFT JOIN event_enrichment g USING (event_id)
+        WHERE e.venue_name IS NOT NULL OR e.location_text IS NOT NULL
+    """)
+    columns = [column[0] for column in rows.description]
+    for record in rows.fetchall():
+        old = dict(zip(columns, record))
+        new = normalize_location_fields(old)
+        fields = ("venue_name", "street_address", "location_text")
+        values = tuple(new.get(field) for field in fields)
+        if values == tuple(old.get(field) for field in fields):
+            continue
+        db.execute("UPDATE events SET venue_name=?, street_address=?, location_text=? WHERE event_id=?",
+                   (*values, old["event_id"]))
+        if old["cached_fingerprint"] and old["cached_fingerprint"] == fingerprint(old):
+            db.execute("UPDATE event_enrichment SET fingerprint=? WHERE event_id=?",
+                       (fingerprint(new), old["event_id"]))
+
+
+def prepare_database(db):
+    db.execute("PRAGMA journal_mode=WAL")
+    db.executescript(SCHEMA)
+    if "setting" not in {r[1] for r in db.execute("PRAGMA table_info(events)")}:
+        db.execute("ALTER TABLE events ADD COLUMN setting TEXT")
+    columns = {r[1] for r in db.execute("PRAGMA table_info(event_sources)")}
+    for name, definition in (
+        ("active", "INTEGER NOT NULL DEFAULT 1"),
+        ("reported_status", "TEXT NOT NULL DEFAULT 'scheduled'"),
+        ("authoritative", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name not in columns:
+            db.execute(f"ALTER TABLE event_sources ADD COLUMN {name} {definition}")
+    db.executescript(ENRICHMENT_SCHEMA)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        event_columns = {r[1] for r in db.execute("PRAGMA table_info(events)")}
+        for column in ("latitude", "longitude"):
+            if column in event_columns:
+                db.execute(f"ALTER TABLE events DROP COLUMN {column}")
+        backfill_location_fields(db)
+
+    db.execute("""
+        CREATE VIEW IF NOT EXISTS upcoming_events AS
+        SELECT * FROM events WHERE status = 'scheduled'
+    """)
+    db.commit()
+
+
+def is_cancelled(row):
+    return (
+        row.get("status") == "cancelled"
+        or bool(re.search(r"\bcancell?ed\b", row["title"], re.I))
+    )
+
+
+def live_source_verifier():
+    """Reload each relevant publisher calendar at most once per search."""
+    sources = {name: (url, parser, borough) for name, url, parser, borough in SOURCES}
+    listings = {}
+
+    def verify(event, refs):
+        event = dict(event)
+        verified = set()
+        for name, key, _ in refs:
+            if name not in sources:
+                continue
+            if name not in listings:
+                url, parser, borough = sources[name]
+                try:
+                    by_key = {}
+                    for listing in parser(url, name, borough):
+                        row = normalize_location_fields(listing)
+                        by_key.setdefault(row.get("key", row["source_url"]), []).append(row)
+                    listings[name] = by_key
+                except (OSError, subprocess.SubprocessError, etree.LxmlError, ValueError, IndexError, KeyError,
+                        TypeError, AttributeError):
+                    listings[name] = {}
+            for row in listings[name].get(key, ()):
+                if row["start_date"] != event["start_date"]:
+                    continue
+                if is_cancelled(row) or row.get("status") == "unconfirmed":
+                    return []
+                changed_details = any(
+                    row.get(field) and event.get(field)
+                    and normalize(row[field]) != normalize(event[field])
+                    for field in ("end_date", "end_time", "location_text", "venue_name", "street_address")
+                )
+                if (
+                    row.get("status", "scheduled") == "scheduled"
+                    and normalize(row["title"]) == normalize(event["title"])
+                    and row.get("start_time") == event["start_time"]
+                    and not changed_details
+                ):
+                    url = urlsplit(row["source_url"])
+                    if url.scheme in {"http", "https"} and url.hostname and url.username is None:
+                        verified.add(row["source_url"])
+        return sorted(verified)
+
+    return verify
+
+
+VENUE_BOROUGHS = {
+    "prospect park": "Brooklyn", "mccarren park": "Brooklyn",
+    "forest park": "Queens", "flushing meadows corona park": "Queens",
+    "van cortlandt park": "Bronx", "pelham bay park": "Bronx",
+    "central park": "Manhattan", "bryant park": "Manhattan",
+    "conference house park": "Staten Island",
+}
+
+
+def enrich(row, source=None):
+    row = normalize_location_fields(row)
+    row.setdefault("description", None)
+    mode = event_mode(row)
+    title = normalize(row["title"])
+    local = normalize(row.get("location_text"))
+    description = normalize(row["description"])
+    if mode is None and source in {"New York Cares", "Hope for New York"}:
+        remote_cues = r"\b(?:virtual|virtually|remote|online|zoom|webex|webinar|hybrid)\b"
+        if source == "New York Cares":
+            # Separate the three required virtual training sessions from the shift.
+            description = re.split(r"\btraining is required for this program\b", description, maxsplit=1)[0]
+        if not re.search(remote_cues, f"{title} {local} {description}"):
+            mode = "in_person"
+    setting = event_setting(dict(row, resolved_attendance_mode=mode))
+    place = normalize(" ".join(filter(None, [row.get("venue_name"), row.get("location_text")])))
+    outdoor_site = re.search(r"\b(?:park|beach|garden|trail|waterfront|greenway)\b", f"{place} {title}")
+    outdoor_work = re.search(
+        r"\b(?:clean\s?up|restoration|stewardship|(?:tree|bulb|native) planting|"
+        r"trail (?:work|maintenance|repair)|garden (?:work\s?day|volunteer(?:ing)?))\b", title
+    )
+    garden_workday = re.search(r"\b(?:community )?garden work\s?day\b", title)
+    indoors_or_planning = re.search(
+        r"\b(?:planning|meeting|training|webinar|orientation|indoors?|visitor cent(?:er|re))\b",
+        f"{title} {place}",
+    )
+    if setting is None and mode != "online":
+        if source == "NYC Council" and re.search(r"\b(?:hearing rooms?|committee rooms?|council chambers|8th floor)\b", place):
+            setting = "indoor"
+        elif (not indoors_or_planning and not re.search(r"\bindoors?\b", description)
+              and ((outdoor_site and outdoor_work) or garden_workday)):
+            setting = "outdoor"
+        if setting is not None and mode is None and (source in {"NYC Council", "Forest Park Trust"} and (place or outdoor_site)):
+            mode = "in_person"
+    row["attendance_mode"], row["setting"] = mode, setting
+    names = ("Brooklyn", "Queens", "Bronx", "Manhattan", "Staten Island")
+    borough_names = {b.lower(): b for b in names}
+    declared = normalize(row.get("borough")).removeprefix("the ")
+    row["borough"] = borough_names.get(declared)
+    if not row["borough"] and source == "Hope for New York" and (declared or local.removeprefix("the ")) in {
+        "uptown", "east side", "west side", "midtown", "harlem", "downtown",
+    }:
+        row["borough"] = "Manhattan"
+    if not row["borough"] and source == "NYC Council" and re.search(r"\b(?:250 broadway|city hall(?! park))", place):
+        row["borough"] = "Manhattan"
+    # Match a locality component, so Brooklyn Avenue supplies no borough.
+    locality_parts = re.split(r"[,;\n]", row.get("location_text") or "")
+    localities = {re.sub(r" (?:ny|new york)(?: \d{5})?$", "", normalize(part)).removeprefix("the ")
+                  for part in locality_parts}
+    matches = localities & borough_names.keys()
+    if not row["borough"] and len(matches) == 1:
+        row["borough"] = borough_names[matches.pop()]
+    venue_matches = {borough for venue, borough in VENUE_BOROUGHS.items()
+                     if re.search(r"\b" + re.escape(venue) + r"\b", place)}
+    if not row["borough"] and len(venue_matches) == 1:
+        row["borough"] = venue_matches.pop()
+    return row
+
+
+def save(db, source, records):
+    now = datetime.now(NY)
+    stamp = now.isoformat(timespec="seconds")
+    seen = set()
+    dates = []
+
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        for original in records:
+            row = enrich(original, source)
+            url = row.pop("source_url")
+            key = row.pop("key", url)
+            if key in seen:
+                continue
+            seen.add(key)
+            dates.append(row["start_date"])
+
+            existing = db.execute(
+                """SELECT event_id FROM event_sources
+                   WHERE source_name = ? AND source_occurrence_key = ?""",
+                (source, key),
+            ).fetchone()
+
+            if existing:
+                event_id = existing["event_id"]
+            else:
+                event_id = find_match(db, source, row)
+
+            status = "cancelled" if is_cancelled(row) else row.get("status", "scheduled")
+            row.pop("status", None)
+            # The database computes the shared status from all source listings.
+            if event_id is None:
+                fields = list(row)
+                placeholders = ", ".join("?" for _ in fields)
+                cursor = db.execute(
+                    f"INSERT INTO events ({', '.join(fields)}) VALUES ({placeholders})",
+                    tuple(row.values()),
+                )
+                event_id = cursor.lastrowid
+            elif existing:
+                # Preserve details supplied by another listing when this
+                # source doesn't publish that field.
+                sole_source = not db.execute("SELECT 1 FROM event_sources WHERE event_id=? "
+                                             "AND source_name<>?", (event_id, source)).fetchone()
+                updates = {k: v for k, v in row.items() if v is not None or sole_source}
+                if sole_source:
+                    for field in ("venue_name", "location_text", "street_address", "registration_url"):
+                        updates.setdefault(field, None)
+                assignments = ", ".join(f"{field} = ?" for field in updates)
+                db.execute(
+                    f"UPDATE events SET {assignments} WHERE event_id = ?",
+                    (*updates.values(), event_id),
+                )
+            else:
+                # A second source can fill gaps in an already matched event.
+                fields = list(row)
+                assignments = ", ".join(
+                    f"{field} = COALESCE({field}, ?)" for field in fields
+                )
+                db.execute(
+                    f"UPDATE events SET {assignments} WHERE event_id = ?",
+                    (*row.values(), event_id),
+                )
+
+            authoritative = (
+                source in {"NYC Council", "Brooklyn CB17", "Manhattan CB4"}
+                or normalize(source) == normalize(row.get("organizer"))
+            )
+            db.execute(
+                """
+                INSERT INTO event_sources
+                    (source_name, source_occurrence_key, event_id, source_url,
+                     last_checked_at, active, reported_status, authoritative)
+                VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(source_name, source_occurrence_key) DO UPDATE SET
+                    source_url = excluded.source_url,
+                    last_checked_at = excluded.last_checked_at,
+                    active = 1,
+                    reported_status = excluded.reported_status,
+                    authoritative = excluded.authoritative
+                """,
+                (source, key, event_id, url, stamp, status, int(authoritative)),
+            )
+
+        if source in UPCOMING_CALENDARS and dates:
+            # The last visible date may be a partial page. Only reconcile
+            # strictly before it. An empty response establishes no coverage.
+            previous = db.execute(
+                """
+                SELECT s.source_occurrence_key
+                FROM event_sources AS s JOIN events AS e USING (event_id)
+                WHERE s.source_name = ? AND s.active = 1
+                  AND e.start_date >= ? AND e.start_date < ?
+                """,
+                (source, now.date().isoformat(), max(dates)),
+            ).fetchall()
+            db.executemany(
+                """UPDATE event_sources SET active = 0
+                   WHERE source_name = ? AND source_occurrence_key = ?""",
+                [(source, r[0]) for r in previous if r[0] not in seen],
+            )
+    return len(seen)
+
+
+def update_statuses(db):
+    now = datetime.now(NY)
+    today = now.date().isoformat()
+    local_time = now.strftime("%H:%M")
+    with db:
+        db.execute(
+            """
+            UPDATE events AS e SET status = CASE
+                WHEN EXISTS (
+                    SELECT 1 FROM event_sources s WHERE s.event_id = e.event_id
+                    AND s.reported_status = 'cancelled' AND s.authoritative = 1
+                ) THEN 'cancelled'
+                WHEN EXISTS (
+                    SELECT 1 FROM event_sources s WHERE s.event_id = e.event_id
+                    AND s.active = 1 AND s.reported_status = 'cancelled'
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM event_sources s WHERE s.event_id = e.event_id
+                    AND s.active = 1 AND s.reported_status <> 'cancelled'
+                ) THEN 'cancelled'
+                WHEN COALESCE(e.end_date, e.start_date) < ?
+                  OR (COALESCE(e.end_date, e.start_date) = ?
+                      AND e.end_time IS NOT NULL AND e.end_time <= ?)
+                    THEN 'past'
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM event_sources s
+                    WHERE s.event_id = e.event_id AND s.active = 1
+                ) THEN 'withdrawn'
+                WHEN EXISTS (
+                    SELECT 1 FROM event_sources s WHERE s.event_id = e.event_id
+                    AND s.active = 1 AND s.reported_status = 'scheduled'
+                ) THEN 'scheduled'
+                ELSE 'unconfirmed'
+            END
+            """,
+            (today, today, local_time),
+        )
+
+
+def print_metadata_coverage(db):
+    """Report missing fields for active, scheduled source occurrences."""
+    print("Metadata missing among active, scheduled source occurrences")
+    for row in db.execute("""
+        SELECT source_name, COUNT(*) AS n, SUM(COALESCE(borough, '') = '') AS borough,
+               SUM(COALESCE(attendance_mode, '') = '') AS attendance_mode,
+               SUM(COALESCE(setting, '') = '') AS setting
+        FROM event_sources JOIN events USING (event_id)
+        WHERE active = 1 AND status = 'scheduled'
+        GROUP BY source_name ORDER BY source_name
+    """):
+        counts = ", ".join(f"{field} {row[field]}/{row['n']} ({row[field]/row['n']:.1%})"
+                           for field in ("borough", "attendance_mode", "setting"))
+        print(f"{row['source_name']}: {counts}")
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--gemini-max-requests", type=int,
+                        help="optional Gemini request cap per refresh, including retries (0 disables enrichment)")
+    parser.add_argument("--gemini-model", default=DEFAULT_MODEL)
+    parser.add_argument("--normalize-locations-only", action="store_true",
+                        help="clean existing location fields without fetching listings or calling Gemini")
+    args = parser.parse_args(argv)
+    if ((args.gemini_max_requests is not None and args.gemini_max_requests < 0)
+            or not re.fullmatch(r"[a-zA-Z0-9._-]+", args.gemini_model)):
+        parser.error("use a nonnegative request limit and a bare Gemini model name")
+    if args.normalize_locations_only and not DB.is_file():
+        parser.error(f"event catalog not found: {DB}")
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    failures = 0
+    with sqlite3.connect(DB) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        prepare_database(db)
+        if args.normalize_locations_only:
+            print(f"Normalized location fields in {DB}")
+            return 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+            jobs = {
+                source: pool.submit(list, parser(url, source, borough))
+                for source, url, parser, borough in SOURCES
+            }
+            # Fetch concurrently but import in a consistent source order.
+            for source, job in jobs.items():
+                try:
+                    count = save(db, source, job.result())
+                    print(f"{source}: {count} listings checked", flush=True)
+                except Exception as exc:
+                    failures += 1
+                    print(f"{source}: refresh failed: {exc}", file=sys.stderr)
+        update_statuses(db)
+        if key and args.gemini_max_requests != 0:
+            requests, enriched = enrich_catalog(db, key, args.gemini_model, args.gemini_max_requests, jobs)
+            print(f"Gemini enrichment: {enriched} listings processed in {requests} requests")
+        for row in db.execute(
+            "SELECT status, COUNT(*) AS n FROM events GROUP BY status ORDER BY status"
+        ):
+            print(f"{row['status']}: {row['n']}")
+        print_metadata_coverage(db)
+    print(DB)
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

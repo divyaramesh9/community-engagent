@@ -1,0 +1,6 @@
+# Python 3.11+
+lxml
+python-dateutil
+numpy
+onnxruntime
+tokenizers

@@ -1,0 +1,535 @@
+"""Retrieve eligible civic events from data/events.sqlite.
+
+Pass confirmed requirements in EventFilters and pass topical interests as
+query text. Weekdays use Python's convention (Monday=0, Sunday=6). Dates
+filter the event's local start date, with both bounds inclusive.
+"""
+
+from collections import Counter
+from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import date, datetime, time
+from html import unescape
+import json
+from math import isfinite
+from pathlib import Path
+import re
+import sqlite3
+from typing import Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from user_db import UserStore
+from event_metadata import GENERAL_TYPES, fingerprint, missing_place
+
+
+_source_dir = Path(__file__).resolve().parent
+DB_PATH = (_source_dir.parent if _source_dir.name == "code" else _source_dir) / "data" / "events.sqlite"
+NY = ZoneInfo("America/New_York")
+STOP_WORDS = set("a an and about at by for i in is me of on or the to want with".split())
+
+
+class ProviderError(RuntimeError):
+    """Safe error category. Never retain a request URL or response body."""
+    def __init__(self, code):
+        self.code = code if code in {"missing_key", "rate_limit_or_quota", "access_denied"} else "service_failure"
+        super().__init__(self.code)
+
+
+class NoRoute(Exception):
+    """The provider successfully determined that no route exists."""
+
+
+@dataclass(frozen=True)
+class EventFilters:
+    date_from: date | None = None
+    date_to: date | None = None
+    weekdays: tuple[int, ...] = ()
+    start_time_from: time | None = None
+    start_time_to: time | None = None
+    boroughs: tuple[str, ...] = ()
+    location: str | None = None
+    attendance_mode: str | None = None  # online, in_person, or hybrid
+    setting: str | None = None  # indoor or outdoor
+    max_travel_minutes: float | None = None
+    avoid_calendar_conflicts: bool = False
+    max_precipitation_probability: float | None = None  # percentage, 0–100
+    include_unknown_setting: bool = False
+
+
+@dataclass
+class SearchResult:
+    events: list[dict]
+    unverified_counts: dict[str, int] = field(default_factory=dict)
+    eligible_count: int = 0
+    provider_errors: list[dict] = field(default_factory=list)
+    no_route_count: int = 0
+    provider_skipped_counts: dict[str, int] = field(default_factory=dict)
+
+
+def words(value):
+    return re.findall(r"[^\W_]+", unescape(value or "").casefold())
+
+
+def phrase(value):
+    return " ".join(words(value))
+
+
+def contains_phrase(text, value):
+    return bool(value) and f" {value} " in f" {text} "
+
+
+def borough_name(value):
+    return phrase(value).removeprefix("the ")
+
+
+def event_mode(event):
+    explicit = phrase(event.get("attendance_mode"))
+    if explicit == "hybrid":
+        return "hybrid"
+    if explicit in {"online", "virtual", "remote"}:
+        return "online"
+    standalone_virtual_link = any(
+        re.fullmatch(
+            r"https?://(?:[\w-]+\.)*(?:webex\.com|zoom\.us|zoom\.gov|"
+            r"meet\.google\.com|teams\.microsoft\.com)/\S+",
+            unescape(event.get(field) or "").strip(), re.IGNORECASE,
+        )
+        for field in ("description", "location_text")
+    )
+    if standalone_virtual_link and not (
+        event.get("street_address") or event.get("venue_name")
+        or re.search(r"\bhybrid\b", phrase(event.get("title")))
+    ):
+        return "online"
+    if explicit in {"in person", "onsite", "on site"}:
+        return "in_person"
+
+    if re.search(r"\[\s*(?:virtual|online)\s*\]\s*$", event.get("title") or "", re.I):
+        return "online"
+    text = phrase(f"{event.get('title') or ''} {event.get('description') or ''}")
+    if re.search(r"\bhybrid (?:meeting|event|session)\b|\b(?:in person and (?:online|virtually)|"
+                 r"(?:virtually|online) and in person)\b", text):
+        return "hybrid"
+    venue = phrase(event.get("venue_name"))
+    location = phrase(event.get("location_text"))
+    if any(re.match(r"^(?:virtual|online|zoom|webinar)\b", value)
+           for value in (venue, location)) or re.search(
+        r"\b(?:held|takes place|join us|meet) (?:on zoom|online|virtually)\b|"
+        r"^(?:virtual|online) (?:meeting|event|workshop|training|orientation|volunteer)",
+        text,
+    ):
+        return "online"
+    if re.search(r"\b(?:zoom|webinar|virtual(?:ly)?|online (?:attendance|option|meeting|event|session)|join online)\b",
+                 f"{venue} {location} {text}"):
+        return None
+    if (event.get("street_address")
+            or (venue not in {"", "tbd", "tba", "to be announced", "to be determined", "nyc",
+                              "new york city", "brooklyn", "queens", "bronx", "the bronx",
+                              "manhattan", "staten island"}
+                and not contains_phrase(venue, "town hall"))
+            or re.search(r"\b\d+ [\w ]+ (?:street|st|avenue|ave|road|rd|boulevard|blvd|drive|dr|place|pl)\b", location)
+            or re.search(
+                r"\b(?:library|(?:community|recreation|senior) (?:center|centre)|"
+                r"(?:city|borough) hall|church|school|auditorium|museum|plaza|park|"
+                r"beach|community garden|trail|greenway)\b", location
+            )
+            or re.search(r"\bin person (?:only|meeting|event)\b", text)):
+        return "in_person"
+    return None
+
+
+def event_setting(event):
+    mode = event.get("resolved_attendance_mode") or event_mode(event)
+    if mode == "online":
+        return None
+    explicit = phrase(event.get("setting"))
+    if explicit in {"indoor", "indoors"}:
+        return "indoor"
+    if explicit in {"outdoor", "outdoors"}:
+        return "outdoor"
+    text = phrase(f"{event['title']} {event['description'] or ''}")
+    indoor = bool(re.search(r"\bindoors?\b", text))
+    outdoor = bool(re.search(r"\boutdoors?\b", text))
+    if indoor != outdoor:
+        return "indoor" if indoor else "outdoor"
+    if indoor or outdoor:
+        return None
+    place = phrase(f"{event.get('venue_name') or ''} {event.get('location_text') or ''}")
+    activity = phrase(f"{event['title']} {event.get('event_type') or ''}")
+    if (
+        re.search(r"\b(?:hearing|town hall|workshop|meeting)\b", activity)
+        and re.search(r"\b(?:library|(?:city|borough) hall|community cent(?:er|re))\b", place)
+        and not re.search(r"\b(?:outdoors?|park|plaza|courtyard|garden|lawn|patio|outside)\b", f"{place} {text}")
+        and mode == "in_person"
+    ):
+        return "indoor"
+    return None
+
+
+def event_interval(event):
+    if not event["start_time"] or not event["end_time"]:
+        return None
+    try:
+        zone = ZoneInfo(event["timezone"])
+        start = datetime.fromisoformat(f"{event['start_date']}T{event['start_time']}")
+        end_day = event["end_date"] or event["start_date"]
+        end = datetime.fromisoformat(f"{end_day}T{event['end_time']}")
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
+    start = start.replace(tzinfo=zone) if start.tzinfo is None else start
+    end = end.replace(tzinfo=zone) if end.tzinfo is None else end
+    if end.timestamp() > start.timestamp():
+        return start, end
+    return None
+
+
+def static_fields_match(event, filters, unknown):
+    if filters.boroughs:
+        borough = borough_name(event["borough"])
+        if borough not in {"bronx", "brooklyn", "manhattan", "queens", "staten island"}:
+            if borough not in {"virtual", "online"}:
+                unknown["borough"] += 1
+            return False
+        if borough not in {borough_name(value) for value in filters.boroughs}:
+            return False
+
+    if filters.location:
+        target = phrase(filters.location)
+        places = [phrase(event.get(key)) for key in
+                  ("location_text", "venue_name", "street_address", "borough")]
+        if not any(contains_phrase(place, target) for place in places):
+            if not any(places):
+                unknown["location"] += 1
+            return False
+
+    if filters.attendance_mode:
+        mode = event["resolved_attendance_mode"]
+        if mode is None:
+            unknown["attendance_mode"] += 1
+            return False
+        # A hybrid event supports either attendance option.
+        if mode != filters.attendance_mode and mode != "hybrid":
+            return False
+
+    if filters.setting:
+        setting = event["setting"]
+        if setting is not None and setting != filters.setting:
+            return False
+    return True
+
+
+def rank_score(terms, event):
+    title = set(words(event["title"]))
+    description = set(words(event["description"]))
+    return sum(2 * (term in title) + (term in description) for term in terms)
+
+
+def search_events(
+    query: str = "",
+    filters: EventFilters = EventFilters(),
+    *,
+    db_path: Path = DB_PATH,
+    user_store: UserStore | None = None,
+    travel_time: Callable[[dict], float | None] | None = None,
+    precipitation_probability: Callable[[dict], float | None] | None = None,
+    verify_source: Callable[[dict, list], list[str]] | None = None,
+    limit: int = 10,
+    today: date | None = None,
+    ranker: Callable[[str, list[dict], int], list[dict]] | None = None,
+) -> SearchResult:
+    """Apply local filters, rank candidates, and verify shortlisted shifts.
+
+    travel_time receives a candidate event and returns minutes, or None if it
+    cannot be checked. Online attendance takes zero minutes. For a hybrid event,
+    zero applies when the online option is selected or when no physical
+    attendance requirement was supplied.
+
+    An active requirement with unknown data excludes the candidate. Counts
+    report the first unverified requirement reached for each rejected event.
+    Calendar checks use only the busy intervals saved in the supplied store.
+    Publisher, weather, and travel checks run in rank order until enough
+    verified opportunities are found. Counts cover only candidates checked.
+    Hybrid results include occurrences and occurrence_count. Use the count to
+    display "N matching times" when a recommendation offers multiple slots.
+    """
+    if filters.attendance_mode not in {None, "online", "in_person", "hybrid"}:
+        raise ValueError("attendance_mode must be online, in_person, or hybrid")
+    if filters.setting not in {None, "indoor", "outdoor"}:
+        raise ValueError("setting must be indoor or outdoor")
+    if type(filters.include_unknown_setting) is not bool:
+        raise ValueError("include_unknown_setting must be a boolean")
+    if filters.include_unknown_setting and filters.setting is None:
+        raise ValueError("include_unknown_setting requires a setting")
+    if any(type(day) is not int or not 0 <= day <= 6 for day in filters.weekdays):
+        raise ValueError("weekdays must use integers from 0 to 6")
+    maximum = filters.max_travel_minutes
+    if maximum is not None and (
+        type(maximum) not in (int, float) or not isfinite(maximum) or maximum < 0
+    ):
+        raise ValueError("max_travel_minutes must be finite and nonnegative")
+    max_precipitation = filters.max_precipitation_probability
+    if max_precipitation is not None and (
+        type(max_precipitation) not in (int, float) or not 0 <= max_precipitation <= 100
+    ):
+        raise ValueError("max_precipitation_probability must be a percentage from 0 to 100")
+    if filters.start_time_from and filters.start_time_to and filters.start_time_from > filters.start_time_to:
+        raise ValueError("start_time_from must be on or before start_time_to")
+    if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
+        raise ValueError("date_from must be on or before date_to")
+    if type(limit) is not int or limit < 0:
+        raise ValueError("limit must be a nonnegative integer")
+
+    now = datetime.now(NY)
+    today = today or now.date()
+    start_date = max(filters.date_from or today, today).isoformat()
+    end_date = filters.date_to.isoformat() if filters.date_to else None
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    unknown = Counter()
+    failures = Counter()
+    no_routes = 0
+    blocked = set()
+    skipped = Counter()
+
+    def provider_check(operation, callback, event):
+        if callback is None:
+            return None
+        if "all" in blocked or operation in blocked:
+            skipped[operation] += 1
+            return None
+        try:
+            return callback(event)
+        except ProviderError as error:
+            failures[operation, error.code] += 1
+            if error.code == "missing_key":
+                blocked.add("all")
+            elif error.code in {"access_denied", "rate_limit_or_quota"}:
+                blocked.add(operation)
+            return None
+    candidates = []
+    unknown_setting = []
+    busy_intervals = []
+    if filters.avoid_calendar_conflicts and user_store is not None:
+        busy_intervals = [
+            (datetime.fromisoformat(entry["starts_at"]).timestamp(),
+             datetime.fromisoformat(entry["ends_at"]).timestamp())
+            for entry in user_store.list_calendar_entries()
+        ]
+
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        has_enrichment = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_enrichment'"
+        ).fetchone()
+        sql = "SELECT e.* FROM events e"
+        if has_enrichment:
+            sql = ("SELECT e.*, g.fingerprint, g.metadata_json FROM events e "
+                   "LEFT JOIN event_enrichment g USING (event_id)")
+        sql += " WHERE status = 'scheduled' AND start_date >= ?"
+        parameters = [start_date]
+        if end_date:
+            sql += " AND start_date <= ?"
+            parameters.append(end_date)
+        rows = db.execute(sql, parameters).fetchall()
+
+        published_locations = {}
+        for row in rows:
+            event = dict(row)
+            signature = event.pop("fingerprint", None)
+            metadata = event.pop("metadata_json", None)
+            if filters.weekdays and date.fromisoformat(event["start_date"]).weekday() not in filters.weekdays:
+                continue
+            if filters.start_time_from is not None or filters.start_time_to is not None:
+                try:
+                    local_time = time.fromisoformat(event["start_time"] or "").replace(tzinfo=None)
+                except ValueError:
+                    unknown["start_time"] += 1
+                    continue
+                if ((filters.start_time_from is not None and local_time < filters.start_time_from)
+                        or (filters.start_time_to is not None and local_time > filters.start_time_to)):
+                    continue
+            mode = event_mode(event)
+            setting = event_setting(event)
+            if metadata and signature == fingerprint(event):
+                proposed = json.loads(metadata)
+                published_locations[event["event_id"]] = {
+                    name: event[name] for name in ("venue_name", "street_address")
+                }
+                for name in ("venue_name", "street_address"):
+                    if missing_place(event[name]) and proposed.get(name):
+                        event[name] = proposed[name]
+                if not event["venue_name"] and proposed.get("display_venue"):
+                    event["display_location"] = proposed["display_venue"]
+                if not event["event_type"] or event["event_type"] in GENERAL_TYPES:
+                    event["event_type"] = proposed.get("event_type", event["event_type"])
+                mode = proposed.get("attendance_mode") or mode or event_mode(event)
+                setting = proposed.get("setting") or setting
+            event["resolved_attendance_mode"] = mode
+            event["setting"] = None if mode == "online" else setting
+            if not static_fields_match(event, filters, unknown):
+                continue
+
+            if filters.avoid_calendar_conflicts:
+                interval = event_interval(event)
+                if user_store is None or interval is None:
+                    unknown["calendar_conflict"] += 1
+                    continue
+                start, end = (value.timestamp() for value in interval)
+                if any(busy_start < end and busy_end > start for busy_start, busy_end in busy_intervals):
+                    continue
+
+            if verify_source is not None:
+                try:
+                    starts_at = datetime.fromisoformat(
+                        f"{event['start_date']}T{event['start_time'] or '00:00'}"
+                    )
+                    if starts_at.tzinfo is None:
+                        starts_at = starts_at.replace(tzinfo=ZoneInfo(event["timezone"]))
+                except (ValueError, ZoneInfoNotFoundError):
+                    unknown["source_status"] += 1
+                    continue
+                if starts_at.timestamp() <= now.timestamp():
+                    continue
+            if filters.setting and not filters.include_unknown_setting and event["setting"] is None:
+                unknown_setting.append(event)
+            else:
+                candidates.append(event)
+
+        def rank_locally(pool):
+            if not limit or not pool:
+                return []
+            pool = sorted(pool, key=lambda event: (
+                event["start_date"], event["start_time"] or "99:99", event["event_id"]
+            ))
+            if ranker is not None:
+                rank_candidates = getattr(ranker, "rank_candidates", ranker)
+                return rank_candidates(query, pool, len(pool))
+            terms = set(words(query)) - STOP_WORDS
+            scored = [dict(event, score=rank_score(terms, event)) for event in pool]
+            return sorted(
+                (event for event in scored if not query.strip() or event["score"] > 0),
+                key=lambda event: -event["score"],
+            )
+
+        ranked = rank_locally(candidates)
+        if unknown_setting and limit:
+            # Reproduce the broadened shortlist without publisher or Google calls.
+            unknown_ids = {event["event_id"] for event in unknown_setting}
+            count = len({
+                shift["event_id"]
+                for group in rank_locally(candidates + unknown_setting)
+                for shift in group.get("occurrences", [group])
+                if shift["event_id"] in unknown_ids
+            })
+            if count:
+                unknown["setting"] = count
+
+        def check_shift(event):
+            nonlocal no_routes
+            event = dict(event)
+            if verify_source is not None:
+                refs = db.execute(
+                    "SELECT source_name, source_occurrence_key, source_url "
+                    "FROM event_sources WHERE event_id = ?", (event["event_id"],)
+                ).fetchall()
+                published = dict(event, **published_locations.get(event["event_id"], {}))
+                event["source_urls"] = verify_source(published, refs)
+                if not event["source_urls"]:
+                    unknown["source_status"] += 1
+                    return None
+            mode = event["resolved_attendance_mode"]
+            is_remote = mode == "online" or (
+                mode == "hybrid"
+                and filters.attendance_mode != "in_person"
+                and not (filters.location or filters.boroughs or filters.setting)
+            )
+            minutes = 0 if is_remote else None
+            if max_precipitation is not None and not is_remote and event["setting"] != "indoor":
+                probability = provider_check("weather", precipitation_probability, event)
+                if probability is None or not 0 <= probability <= 100:
+                    unknown["weather"] += 1
+                    return None
+                if probability > max_precipitation:
+                    return None
+                event["precipitation_probability"] = probability
+            if maximum is not None:
+                if minutes is None and travel_time is not None:
+                    try:
+                        minutes = provider_check("travel", travel_time, event)
+                    except NoRoute:
+                        no_routes += 1
+                        return None
+                if minutes is None or not isfinite(minutes) or minutes < 0:
+                    unknown["travel_time"] += 1
+                    return None
+                if minutes > maximum:
+                    return None
+
+            event["travel_minutes"] = minutes
+            if verify_source is None:
+                event["source_urls"] = [row[0] for row in db.execute(
+                    "SELECT DISTINCT source_url FROM event_sources "
+                    "WHERE event_id = ? ORDER BY source_url", (event["event_id"],)
+                )]
+            if event.get("description"):
+                event["description"] = " ".join(unescape(event["description"]).split())[:1000]
+            if mode == "online":
+                event["venue_name"] = event["location_text"] = "Online"
+                event["street_address"] = None
+                event["display_location"] = "Online"
+            else:
+                event["display_location"] = (
+                    event.get("venue_name") or event.get("street_address")
+                    or event.get("display_location") or event.get("location_text") or event.get("borough")
+                )
+            return event
+
+        by_id = {event["event_id"]: event for event in candidates}
+        counts = user_store.dismissal_counts() if user_store else {}
+
+        def adjusted(group, event_id):
+            count = counts.get(event_id, 0)
+            return group.get("score", 0) - (0.5 * 2 ** min(count - 1, 3) if count else 0)
+
+        def ceiling(group):
+            options = group.get("occurrences") or [group]
+            return max(adjusted(group, shift["event_id"]) for shift in options)
+
+        ranked = sorted(ranked, key=ceiling, reverse=True)
+        results = []
+        for event in ranked:
+            if len(results) >= limit and ceiling(event) <= results[-1].get("score", 0):
+                break
+            if "occurrences" not in event:
+                match = check_shift(event)
+                if match is not None:
+                    match["score"] = adjusted(event, match["event_id"])
+                    results.append(match)
+            else:
+                verified = []
+                representative = None
+                for option in event["occurrences"]:
+                    shift = check_shift(by_id[option["event_id"]])
+                    if shift is None:
+                        continue
+                    if representative is None or adjusted(event, shift["event_id"]) > adjusted(event, representative["event_id"]):
+                        representative = shift
+                    verified.append(dict(
+                        option, score=adjusted(event, shift["event_id"]), setting=shift["setting"], source_urls=shift["source_urls"],
+                        travel_minutes=shift["travel_minutes"],
+                        display_location=shift["display_location"],
+                        venue_name=shift.get("venue_name"), location_text=shift.get("location_text"),
+                        resolved_attendance_mode=shift["resolved_attendance_mode"],
+                        **({"precipitation_probability": shift["precipitation_probability"]}
+                           if "precipitation_probability" in shift else {}),
+                    ))
+                if representative is not None:
+                    results.append(dict(
+                        representative, score=adjusted(event, representative["event_id"]),
+                        occurrences=verified, occurrence_count=len(verified),
+                    ))
+            results.sort(key=lambda item: -item["score"])
+            del results[limit:]
+
+    diagnostics = [dict(provider="google", operation=op, code=code, affected_shifts=n)
+                   for (op, code), n in sorted(failures.items())]
+    return SearchResult(results, dict(unknown), len(candidates), diagnostics, no_routes, dict(skipped))

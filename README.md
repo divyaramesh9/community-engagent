@@ -28,3 +28,6 @@ The initial prototype focuses on NYC civic and community engagement opportunitie
 ## Status
 
 In development as part of the COMS 4995 course project.
+Setup, API contracts, refresh instructions and evaluation guidance are in [the Person 1 handoff](person1_handoff_notes.md).
+
+The review bundle includes a dated public event catalog and a standalone Gemini metadata pilot. See the handoff for optional Gemini enrichment during the daily refresh, model setup, and the routing rules for event locations.
