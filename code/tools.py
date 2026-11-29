@@ -162,6 +162,10 @@ class CalendarTools:
             starts_at=starts_at, ends_at=ends_at, event_id=event_id, source_url=source_url,
         )
 
+    def cancel_calendar_preview(self, preview_id):
+        """Invalidate an unconfirmed preview; never touches calendar entries."""
+        return calendar_approval.cancel_preview(self.store, preview_id)
+
     def edit_calendar(
         self, action: str, *, entry_id: int | None = None,
         title: str | None = None, location: str | None = None,

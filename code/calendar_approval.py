@@ -45,7 +45,12 @@ def _proposal(db, user, action, entry_id, changes):
         for key in ("title", "location"):
             if action == "edit" and key not in changes:
                 continue
+            if key == "location" and after[key] is None:
+                continue  # manual busy periods and unlocated listings stay unlocated
             if not isinstance(after[key], str) or not after[key].strip():
+                if key == "location":
+                    after[key] = None
+                    continue
                 raise ValueError(f"{key} is required")
             after[key] = after[key].strip()
         eid = after["event_id"]
@@ -79,6 +84,14 @@ def read_preview(store, preview_id):
     if not row:
         raise PermissionError("Invalid or expired preview")
     return json.loads(row[0])
+
+
+def cancel_preview(store, preview_id):
+    """Invalidate a pending preview without changing the calendar."""
+    with store._connect() as db:
+        return db.execute(
+            "DELETE FROM calendar_proposals WHERE preview_id=? AND user_id=?",
+            (preview_id, store._profile_id)).rowcount
 
 
 def confirm_preview(store, preview_id):

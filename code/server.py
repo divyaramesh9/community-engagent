@@ -1,4 +1,4 @@
-"""Stage 1 demo server: a barebones chat UI over the agent.
+"""Stage 2 demo server: chat, preferences, feedback, and trusted calendar approval.
 
 Uses only the standard library. Run from the repository root:
 
@@ -7,20 +7,30 @@ Uses only the standard library. Run from the repository root:
 
 Environment: GEMINI_API_KEY selects the model interpreter when present;
 GOOGLE_MAPS_API_KEY enables live travel/weather checks. Both are optional.
+
+Security boundary: this is still a single-user local demo, not production
+authentication. The server issues a random bearer session plus a CSRF token to
+the browser. Preference writes, feedback writes, proposals, and confirmation
+require that pair. Calendar approval tokens are created and consumed entirely
+inside this backend and are never sent to the browser or model.
 """
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import argparse
+from datetime import datetime
 import json
+import os
 from pathlib import Path
+import secrets
 import sys
-import uuid
+from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent import Agent
-from event_retrieval import DB_PATH as EVENT_DB_PATH
-from tools import EventSearchTools
+from agent import Agent, PREFERENCE_KEYS, validate_preference_updates
+import calendar_approval
+from event_retrieval import DB_PATH as EVENT_DB_PATH, NY, STOP_WORDS, rank_score, words
+from tools import CalendarTools, EventSearchTools
 from user_db import DB_PATH as USER_DB_PATH, UserStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,13 +38,12 @@ MODELS = ROOT / "models"
 
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<title>NYC Community EngAgent — Stage 1 demo</title>
+<title>NYC Community EngAgent — Stage 2 demo</title>
 <style>
   body { font-family: -apple-system, system-ui, sans-serif; margin: 0;
          display: flex; height: 100vh; background: #f5f5f4; }
-  #chat { flex: 1; display: flex; flex-direction: column; max-width: 780px;
-          margin: 0 auto; background: #fff; border-left: 1px solid #ddd;
-          border-right: 1px solid #ddd; }
+  #chat { flex: 1; display: flex; flex-direction: column; min-width: 420px;
+          background: #fff; border-right: 1px solid #ddd; }
   #log { flex: 1; overflow-y: auto; padding: 16px; }
   .msg { margin: 8px 0; padding: 8px 12px; border-radius: 10px;
          white-space: pre-wrap; }
@@ -45,16 +54,28 @@ PAGE = """<!doctype html>
           margin: 8px 15% 8px 0; background: #fff; }
   .card h4 { margin: 0 0 4px; }
   .meta { color: #555; font-size: 13px; }
-  .occ { margin: 4px 0 0 12px; font-size: 13px; }
+  .occ { margin: 5px 0 0 12px; font-size: 13px; border-top: 1px dotted #ddd;
+         padding-top: 4px; }
   #bar { display: flex; padding: 10px; border-top: 1px solid #ddd; }
   #in { flex: 1; padding: 8px; font-size: 15px; }
-  button { padding: 8px 14px; margin-left: 6px; cursor: pointer; }
-  #dev { width: 320px; overflow-y: auto; padding: 12px; font-size: 12px;
-         font-family: ui-monospace, monospace; background: #111827;
-         color: #d1d5db; }
-  #dev pre { white-space: pre-wrap; }
+  button { padding: 5px 9px; margin: 2px; cursor: pointer; }
+  #bar button { padding: 8px 14px; margin-left: 6px; }
+  #side { width: 390px; overflow-y: auto; padding: 12px; font-size: 13px;
+          background: #fafafa; }
+  #side section { background: #fff; border: 1px solid #ddd; border-radius: 8px;
+                  padding: 10px; margin-bottom: 10px; }
+  #side h3 { margin: 0 0 8px; }
+  #side label { display: block; margin: 6px 0; }
+  #side input, #side select { width: 96%; padding: 5px; margin-top: 2px; }
+  #side input[type=checkbox] { width: auto; }
+  #devlog { white-space: pre-wrap; font-family: ui-monospace, monospace;
+            font-size: 11px; max-height: 180px; overflow-y: auto; }
   #status { padding: 6px 12px; font-size: 13px; background: #fffbeb;
             border-bottom: 1px solid #eee; }
+  .warn { background: #fff7ed; border: 1px solid #fdba74; padding: 6px;
+          border-radius: 6px; margin: 6px 0; }
+  .small { color: #666; font-size: 12px; }
+  .calentry { border-top: 1px solid #eee; padding: 6px 0; }
 </style></head><body>
 <div id="chat">
   <div id="status">…</div>
@@ -66,21 +87,63 @@ PAGE = """<!doctype html>
     <button id="reset">Reset</button>
   </div>
 </div>
-<div id="dev"><b>Dev panel</b><pre id="devlog"></pre></div>
+<div id="side">
+  <section id="proposalbox"><h3>Calendar preview</h3><div id="proposal">No pending preview.</div></section>
+  <section><h3>Calendar <button id="refreshcal">Refresh</button></h3><div id="calendar">Loading…</div></section>
+  <section><h3>Saved preferences</h3>
+    <form id="prefs">
+      <label>Interests (comma-separated)<input id="p_interests"></label>
+      <label>Borough<select id="p_borough"><option value="">none</option><option>Bronx</option><option>Brooklyn</option><option>Manhattan</option><option>Queens</option><option>Staten Island</option></select></label>
+      <label>Borough use<select id="p_borough_mode"><option value="prefer">flexible preference</option><option value="only">hard requirement</option></select></label>
+      <label>Usual starting point<input id="p_origin"></label>
+      <label>Transport<select id="p_transport"><option value="">none</option><option>car</option><option>public transit</option><option>walk</option><option>bike</option></select></label>
+      <label>Travel limit (minutes)<input id="p_travel" type="number" min="0" step="1"></label>
+      <label><input id="p_avoid" type="checkbox"> Avoid calendar conflicts</label>
+      <button type="submit">Save preferences</button>
+      <div class="small">Blank optional fields are cleared when saved.</div>
+    </form><div id="prefmsg" class="small"></div>
+  </section>
+  <section><h3>Dev trace</h3><pre id="devlog"></pre></section>
+</div>
 <script>
 const log = document.getElementById('log'), devlog = document.getElementById('devlog');
-const sid = localStorage.getItem('cea_sid') ||
-            (localStorage.setItem('cea_sid', crypto.randomUUID()), localStorage.getItem('cea_sid'));
+let sid = localStorage.getItem('cea_sid') || '';
+let csrf = localStorage.getItem('cea_csrf') || '';
 function add(cls, text) {
   const d = document.createElement('div'); d.className = 'msg ' + cls;
   d.textContent = text; log.appendChild(d); log.scrollTop = log.scrollHeight;
   return d;
 }
+async function api(path, options={}) {
+  options.headers = Object.assign({}, options.headers || {});
+  if (options.method && options.method !== 'GET') options.headers['X-CSRF-Token'] = csrf;
+  const r = await fetch(path, options);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || data.message || ('HTTP ' + r.status));
+  return data;
+}
+function post(path, obj) {
+  return api(path, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(Object.assign({session_id: sid}, obj || {}))});
+}
+async function initSession() {
+  if (sid && csrf) {
+    try { await api('/api/preferences?session_id=' + encodeURIComponent(sid)); return; } catch (_) {}
+  }
+  const data = await api('/api/session', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  sid = data.session_id; csrf = data.csrf_token;
+  localStorage.setItem('cea_sid', sid); localStorage.setItem('cea_csrf', csrf);
+}
+function externalLink(url, label) {
+  const a = document.createElement('a');
+  a.href = url; a.textContent = label; a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  return a;
+}
 function links(urls) {
   const s = document.createElement('span');
-  urls.forEach(u => { const a = document.createElement('a');
-    a.href = u; a.textContent = 'publisher'; a.target = '_blank';
-    a.rel = 'noopener noreferrer'; s.appendChild(a); s.append(' '); });
+  (urls || []).forEach(u => {
+    s.appendChild(externalLink(u, 'publisher')); s.append(' '); });
   return s;
 }
 function when(e) {
@@ -88,6 +151,35 @@ function when(e) {
   if (e.start_time) t += ' · ' + e.start_time + (e.end_time ? '–' + e.end_time : '');
   t += ' ' + (e.timezone || '');
   return t;
+}
+async function feedback(eventId, reaction, button) {
+  if (reaction === 'dismiss' && !button.dataset.actionId) button.dataset.actionId = crypto.randomUUID();
+  try {
+    await post('/api/feedback', {event_id: eventId, reaction: reaction,
+                                 action_id: button.dataset.actionId || null});
+    button.disabled = true; button.textContent = reaction === 'like' ? 'Liked' : 'Dismissed';
+  } catch (e) { add('bot err', 'Feedback was not saved: ' + e.message + '. You can retry the same button.'); }
+}
+function occurrenceControls(o, host) {
+  const row = document.createElement('span');
+  const like = document.createElement('button'); like.textContent = 'Like';
+  const dismiss = document.createElement('button'); dismiss.textContent = 'Dismiss';
+  like.onclick = () => feedback(o.event_id, 'like', like);
+  dismiss.onclick = () => feedback(o.event_id, 'dismiss', dismiss);
+  const addcal = document.createElement('button'); addcal.textContent = 'Add to calendar';
+  addcal.onclick = () => proposeAdd(o.event_id);
+  row.append(like, dismiss, addcal); host.appendChild(row);
+}
+function occurrenceRow(o, parent) {
+  const od = document.createElement('div'); od.className = 'occ';
+  od.textContent = '↳ ' + when(o) + ' — ' +
+    (o.display_location || parent.display_location || 'Location not published') +
+    ' (' + (o.setting_label || parent.setting_label || 'setting unverified') + ') ';
+  od.appendChild(links(o.source_urls && o.source_urls.length ? o.source_urls : parent.source_urls));
+  if (o.registration_url || parent.registration_url) {
+    od.appendChild(externalLink(o.registration_url || parent.registration_url, 'register')); }
+  occurrenceControls(o, od);
+  parent.element.appendChild(od);
 }
 function card(e) {
   const d = document.createElement('div'); d.className = 'card';
@@ -105,35 +197,143 @@ function card(e) {
   if (e.description) { const p = document.createElement('div'); p.className = 'meta';
     p.textContent = e.description.slice(0, 300); d.appendChild(p); }
   const l = links(e.source_urls || []);
-  if (e.registration_url) { const a = document.createElement('a');
-    a.href = e.registration_url; a.textContent = 'register'; a.target = '_blank';
-    a.rel = 'noopener noreferrer'; l.appendChild(a); }
+  if (e.registration_url) l.appendChild(externalLink(e.registration_url, 'register'));
   d.appendChild(l);
-  (e.occurrences || []).forEach(o => {
-    const od = document.createElement('div'); od.className = 'occ';
-    od.textContent = '↳ #' + o.event_id + ' ' + when(o) + ' — ' +
-      o.display_location + ' (' + o.setting_label + ') ';
-    od.appendChild(links(o.source_urls || []));
-    if (o.registration_url) { const a = document.createElement('a');
-      a.href = o.registration_url; a.textContent = 'register';
-      a.target = '_blank'; a.rel = 'noopener noreferrer'; od.appendChild(a); }
-    d.appendChild(od);
-  });
+  const holder = {element: d, display_location: e.display_location,
+                  setting_label: e.setting_label, source_urls: e.source_urls || [],
+                  registration_url: e.registration_url};
+  const options = (e.occurrences && e.occurrences.length ? e.occurrences : [e]);
+  options.forEach(o => occurrenceRow(o, holder));
   log.appendChild(d); log.scrollTop = log.scrollHeight;
 }
+async function proposeAdd(eventId) {
+  try {
+    const res = await post('/api/calendar/propose_add', {event_id: eventId});
+    add('bot' + (res.error ? ' err' : ''), res.message);
+    if (res.proposal) loadPreview(res.proposal.preview_id);
+  } catch (e) { add('bot err', 'Could not prepare the calendar preview: ' + e.message); }
+}
+function prefFill(p) {
+  document.getElementById('p_interests').value = (p.interests || []).join(', ');
+  document.getElementById('p_borough').value = p.borough || '';
+  document.getElementById('p_borough_mode').value = p.borough_enforcement || 'prefer';
+  document.getElementById('p_origin').value = p.origin || '';
+  document.getElementById('p_transport').value = p.transport_mode || '';
+  document.getElementById('p_travel').value = p.max_travel_minutes == null ? '' : p.max_travel_minutes;
+  document.getElementById('p_avoid').checked = p.avoid_calendar_conflicts === true;
+}
+async function loadPrefs() {
+  try { prefFill(await api('/api/preferences?session_id=' + encodeURIComponent(sid))); }
+  catch (e) { document.getElementById('prefmsg').textContent = e.message; }
+}
+document.getElementById('prefs').onsubmit = async ev => {
+  ev.preventDefault();
+  const updates = {}, clears = [];
+  const interests = document.getElementById('p_interests').value.split(',').map(x => x.trim()).filter(Boolean);
+  if (interests.length) updates.interests = interests; else clears.push('interests');
+  const borough = document.getElementById('p_borough').value;
+  if (borough) { updates.borough = borough; updates.borough_enforcement = document.getElementById('p_borough_mode').value; }
+  else clears.push('borough', 'borough_enforcement');
+  const origin = document.getElementById('p_origin').value.trim();
+  if (origin) updates.origin = origin; else clears.push('origin');
+  const transport = document.getElementById('p_transport').value;
+  if (transport) updates.transport_mode = transport; else clears.push('transport_mode');
+  const travel = document.getElementById('p_travel').value;
+  if (travel !== '') updates.max_travel_minutes = Number(travel); else clears.push('max_travel_minutes');
+  if (document.getElementById('p_avoid').checked) updates.avoid_calendar_conflicts = true;
+  else clears.push('avoid_calendar_conflicts');
+  try {
+    const res = await post('/api/preferences', {updates: updates, clears: clears});
+    prefFill(res.preferences || {}); document.getElementById('prefmsg').textContent = 'Preferences saved.';
+  } catch (e) { document.getElementById('prefmsg').textContent = e.message; }
+};
+function renderMutationPart(label, obj) {
+  const d = document.createElement('div');
+  const b = document.createElement('b'); b.textContent = label; d.appendChild(b);
+  if (!obj) { d.append(' — none'); return d; }
+  const rows = [
+    ['Title', obj.title], ['Location', obj.location || 'not specified'],
+    ['Starts', obj.starts_local || obj.starts_at], ['Ends', obj.ends_local || obj.ends_at],
+    ['Source', obj.source_url || 'none'],
+  ];
+  rows.forEach(pair => { const r = document.createElement('div'); r.className = 'small';
+    if (pair[0] === 'Source' && obj.source_url) {
+      r.textContent = 'Source: ';
+      r.appendChild(externalLink(obj.source_url, obj.source_url));
+    } else {
+      r.textContent = pair[0] + ': ' + (pair[1] || 'not specified');
+    }
+    d.appendChild(r); });
+  return d;
+}
+async function loadPreview(previewId) {
+  const box = document.getElementById('proposal'); box.textContent = 'Loading preview…';
+  try {
+    const p = await api('/api/calendar/preview?session_id=' + encodeURIComponent(sid) +
+                        '&preview_id=' + encodeURIComponent(previewId));
+    box.textContent = '';
+    const title = document.createElement('div');
+    title.textContent = 'Action: ' + p.action;
+    box.appendChild(title);
+    if (p.conflict === true) { const w = document.createElement('div'); w.className = 'warn';
+      w.textContent = 'Warning: this overlaps an existing calendar entry.'; box.appendChild(w); }
+    if (p.conflict == null && p.action !== 'remove') { const w = document.createElement('div'); w.className = 'warn';
+      w.textContent = 'Availability could not be verified; it is not being treated as free.'; box.appendChild(w); }
+    box.appendChild(renderMutationPart('Before', p.before));
+    box.appendChild(renderMutationPart('After', p.after));
+    const confirm = document.createElement('button'); confirm.textContent = 'Confirm exact change';
+    const cancel = document.createElement('button'); cancel.textContent = 'Cancel';
+    confirm.onclick = () => confirmPreview(previewId);
+    cancel.onclick = () => cancelPreview(previewId);
+    box.append(confirm, cancel);
+  } catch (e) { box.textContent = 'Preview unavailable: ' + e.message; }
+}
+async function confirmPreview(previewId) {
+  try {
+    const res = await post('/api/calendar/confirm', {preview_id: previewId});
+    document.getElementById('proposal').textContent = 'No pending preview.';
+    add('bot', 'Calendar ' + res.status + '.');
+    loadCalendar();
+  } catch (e) {
+    add('bot err', 'Calendar confirmation failed: ' + e.message);
+    document.getElementById('proposal').textContent = 'No pending preview.';
+  }
+}
+async function cancelPreview(previewId) {
+  try { await post('/api/calendar/cancel', {preview_id: previewId}); } catch (_) {}
+  document.getElementById('proposal').textContent = 'No pending preview.';
+  add('bot', 'Calendar change cancelled. Your calendar is unchanged.');
+}
+async function loadCalendar() {
+  const box = document.getElementById('calendar'); box.textContent = 'Loading…';
+  try {
+    const data = await api('/api/calendar?session_id=' + encodeURIComponent(sid));
+    box.textContent = '';
+    if (!data.entries.length) { box.textContent = 'No saved calendar entries.'; return; }
+    data.entries.forEach(e => {
+      const d = document.createElement('div'); d.className = 'calentry';
+      const t = document.createElement('div'); t.textContent = e.title; d.appendChild(t);
+      const m = document.createElement('div'); m.className = 'small';
+      m.textContent = e.start_local + ' – ' + e.end_local + ' · ' + (e.location || 'location not specified') +
+        (e.event_id ? ' · linked catalog event' : ' · manual entry'); d.appendChild(m);
+      if (e.source_url) d.appendChild(externalLink(e.source_url, 'source'));
+      box.appendChild(d);
+    });
+  } catch (e) { box.textContent = 'Could not load calendar: ' + e.message; }
+}
+document.getElementById('refreshcal').onclick = loadCalendar;
 async function send() {
   const inp = document.getElementById('in'), text = inp.value.trim();
   if (!text) return;
   inp.value = ''; add('user', text);
   const wait = add('bot', '…');
   try {
-    const r = await fetch('/api/chat', {method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({session_id: sid, message: text})});
-    const res = await r.json();
+    const res = await post('/api/chat', {message: text});
     wait.remove();
     add('bot' + (res.error ? ' err' : ''), res.message);
     (res.events || []).forEach(card);
+    if (res.proposal) loadPreview(res.proposal.preview_id);
+    if (res.preferences) prefFill(res.preferences);
     devlog.textContent = JSON.stringify(
       {applied: res.applied, diagnostics: res.diagnostics,
        relaxation: res.relaxation, trace: res.trace}, null, 2);
@@ -145,30 +345,23 @@ document.getElementById('send').onclick = send;
 document.getElementById('in').addEventListener('keydown', e => {
   if (e.key === 'Enter') send(); });
 document.getElementById('reset').onclick = async () => {
-  await fetch('/api/reset', {method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({session_id: sid})});
-  log.innerHTML = ''; devlog.textContent = ''; add('bot', 'Session reset.'); };
-fetch('/api/health').then(r => r.json()).then(h => {
-  document.getElementById('status').textContent =
-    'catalog: ' + h.catalog + ' · ranker: ' + h.ranker +
-    ' · interpreter: ' + h.interpreter + ' · publisher verification: ' +
-    (h.verify ? 'on' : 'off') + ' · maps key: ' + (h.maps_key ? 'set' : 'unset');
-});
+  await post('/api/reset', {});
+  log.innerHTML = ''; devlog.textContent = ''; add('bot', 'Session reset. Saved preferences and calendar entries are unchanged.'); };
+(async function start() {
+  await initSession();
+  fetch('/api/health').then(r => r.json()).then(h => {
+    document.getElementById('status').textContent =
+      'catalog: ' + h.catalog + ' · ranker: ' + h.ranker +
+      ' · interpreter: ' + h.interpreter + ' · publisher verification: ' +
+      (h.verify ? 'on' : 'off') + ' · maps key: ' + (h.maps_key ? 'set' : 'unset');
+  });
+  loadPrefs(); loadCalendar();
+})();
 </script></body></html>"""
 
 
 class LexicalRanker:
-    """Offline fallback ranker used only when the ONNX models are absent.
-
-    Mirrors the lexical half of the retrieval pipeline (title-weighted term
-    scoring) so the demo runs without models. Real runs should download the
-    models and use HybridRanker.
-    """
-
-    def __init__(self):
-        from event_retrieval import STOP_WORDS, rank_score, words
-        self._stop, self._score, self._words = STOP_WORDS, rank_score, words
+    """Offline fallback ranker used only when the ONNX models are absent."""
 
     def __call__(self, query, events, limit):
         return self.rank_candidates(query, events, min(limit, 8))
@@ -176,11 +369,11 @@ class LexicalRanker:
     def rank_candidates(self, query, events, limit):
         if not query.strip() or not events or not limit:
             return []
-        terms = set(self._words(query)) - self._stop
-        scored = [dict(event, score=float(self._score(terms, event)))
+        terms = set(words(query)) - STOP_WORDS
+        scored = [dict(event, score=float(rank_score(terms, event)))
                   for event in events]
-        return [e for e in sorted(scored, key=lambda e: -e["score"])
-                if e["score"] > 0][:limit]
+        return [event for event in sorted(scored, key=lambda item: -item["score"])
+                if event["score"] > 0][:limit]
 
 
 def build_agent(user_db=None, db=None, *, verify=True, interpreter=None, now=None):
@@ -198,9 +391,55 @@ def build_agent(user_db=None, db=None, *, verify=True, interpreter=None, now=Non
     tools = EventSearchTools(
         store, ranker=ranker, db_path=db or EVENT_DB_PATH,
         source_verifier_factory=verifier_factory)
+    calendar = CalendarTools(store)
     from interpreter import default_interpreter
-    agent = Agent(tools, store, interpreter or default_interpreter(now), now=now)
+    agent = Agent(tools, store, interpreter or default_interpreter(now),
+                  calendar_tools=calendar, now=now)
     return agent, ranker_name
+
+
+def local_time_range(starts_at, ends_at):
+    try:
+        start = datetime.fromisoformat(starts_at).astimezone(NY)
+        end = datetime.fromisoformat(ends_at).astimezone(NY)
+        return (start.strftime("%Y-%m-%d %H:%M %Z"),
+                end.strftime("%Y-%m-%d %H:%M %Z"))
+    except (TypeError, ValueError):
+        return "time unavailable", "time unavailable"
+
+
+def local_entry(entry):
+    item = dict(entry)
+    item["start_local"], item["end_local"] = local_time_range(
+        entry.get("starts_at"), entry.get("ends_at"))
+    return item
+
+
+def local_entries(store):
+    return [local_entry(entry) for entry in store.list_calendar_entries()]
+
+
+def mutation_for_ui(calendar, mutation):
+    shown = {"action": mutation["action"], "entry_id": mutation.get("entry_id"),
+             "before": None, "after": None, "conflict": None}
+    for key in ("before", "after"):
+        value = mutation.get(key)
+        if value is not None:
+            value = dict(value)
+            if value.get("starts_at") and value.get("ends_at"):
+                value["starts_local"], value["ends_local"] = local_time_range(
+                    value["starts_at"], value["ends_at"])
+            shown[key] = value
+    after = mutation.get("after") or {}
+    if mutation["action"] != "remove" and after.get("starts_at") and after.get("ends_at"):
+        try:
+            shown["conflict"] = calendar.check_calendar_conflict(
+                after["starts_at"], after["ends_at"],
+                exclude_entry_id=mutation.get("entry_id") if mutation["action"] == "edit" else None,
+            )["has_conflict"]
+        except Exception:
+            shown["conflict"] = None
+    return shown
 
 
 def main():
@@ -224,6 +463,8 @@ def main():
     agent, ranker_name = build_agent(
         args.user_db, args.db, verify=not args.no_verify,
         interpreter=interpreter)
+    store = agent.store
+    calendar = agent.calendar_tools
     sessions = {}
     import interpreter as interp_mod
     status = {
@@ -232,8 +473,14 @@ def main():
         "interpreter": "gemini" if isinstance(
             agent.interpreter, interp_mod.GeminiInterpreter) else "rule fallback",
         "verify": not args.no_verify,
-        "maps_key": bool(__import__("os").environ.get("GOOGLE_MAPS_API_KEY")),
+        "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
     }
+
+    def new_session():
+        sid = secrets.token_urlsafe(24)
+        sessions[sid] = {"csrf": secrets.token_urlsafe(32),
+                         "agent": agent.new_session()}
+        return sid, sessions[sid]
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype="application/json"):
@@ -241,38 +488,157 @@ def main():
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
 
-        def do_GET(self):
-            if self.path == "/":
-                self._send(200, PAGE, "text/html; charset=utf-8")
-            elif self.path == "/api/health":
-                self._send(200, status)
-            else:
-                self._send(404, {"error": "not found"})
-
-        def do_POST(self):
+        def _body(self):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(min(length, 65536)) or b"{}")
+                if length > 65536:
+                    return None
+                return json.loads(self.rfile.read(length) or b"{}")
             except (ValueError, KeyError):
+                return None
+
+        def _query(self):
+            return parse_qs(urlsplit(self.path).query)
+
+        def _session(self, values, *, write=False):
+            sid = str(values.get("session_id") or "")[:96]
+            record = sessions.get(sid)
+            if record is None:
+                return None, None
+            if write and self.headers.get("X-CSRF-Token") != record["csrf"]:
+                return None, None
+            return sid, record
+
+        def _deny(self):
+            self._send(403, {"error": "invalid session or CSRF token"})
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            if path == "/":
+                return self._send(200, PAGE, "text/html; charset=utf-8")
+            if path == "/api/health":
+                return self._send(200, status)
+            query = {key: values[0] for key, values in self._query().items() if values}
+            _, record = self._session(query)
+            if record is None:
+                return self._deny()
+            if path == "/api/preferences":
+                return self._send(200, store.get_preferences())
+            if path == "/api/calendar":
+                return self._send(200, {"entries": local_entries(store)})
+            if path == "/api/calendar/preview":
+                preview_id = str(query.get("preview_id") or "")
+                pending = record["agent"].pending_preview or {}
+                if not preview_id or pending.get("preview_id") != preview_id:
+                    return self._send(404, {"error": "preview is not pending for this session"})
+                try:
+                    mutation = calendar_approval.read_preview(store, preview_id)
+                except PermissionError:
+                    return self._send(410, {"error": "preview is invalid or expired; ask for a fresh preview"})
+                return self._send(200, mutation_for_ui(calendar, mutation))
+            return self._send(404, {"error": "not found"})
+
+        def do_POST(self):
+            path = urlsplit(self.path).path
+            body = self._body()
+            if body is None:
                 return self._send(400, {"error": "bad request"})
-            sid = str(body.get("session_id") or uuid.uuid4())[:64]
-            if self.path == "/api/chat":
-                session = sessions.setdefault(sid, agent.new_session())
+            if path == "/api/session":
+                sid, record = new_session()
+                return self._send(200, {"session_id": sid, "csrf_token": record["csrf"]})
+            sid, record = self._session(body, write=True)
+            if record is None:
+                return self._deny()
+            session = record["agent"]
+
+            if path == "/api/chat":
                 try:
                     response = agent.handle(session, body.get("message") or "")
                 except Exception:
                     return self._send(500, {
                         "message": "Something went wrong handling that turn.",
                         "error": True})
-                self._send(200, response)
-            elif self.path == "/api/reset":
-                sessions.pop(sid, None)
-                self._send(200, {"ok": True})
-            else:
-                self._send(404, {"error": "not found"})
+                return self._send(200, response)
+
+            if path == "/api/reset":
+                record["agent"] = agent.new_session()
+                return self._send(200, {"ok": True})
+
+            if path == "/api/preferences":
+                try:
+                    updates = validate_preference_updates(body.get("updates") or {})
+                    clears = body.get("clears") or []
+                    if not isinstance(clears, list) or any(not isinstance(key, str) for key in clears):
+                        raise ValueError("clears must be a list of preference keys")
+                    changes = dict(updates)
+                    for key in clears:
+                        if key not in PREFERENCE_KEYS:
+                            raise ValueError("unsupported preference key")
+                        changes.setdefault(key, None)
+                    return self._send(200, {"preferences": store.update_preferences(changes)})
+                except (ValueError, TypeError) as error:
+                    return self._send(400, {"error": str(error)})
+
+            if path == "/api/feedback":
+                try:
+                    event_id = body.get("event_id")
+                    reaction = body.get("reaction")
+                    if type(event_id) is not int or event_id not in session.last_event_ids:
+                        raise ValueError("choose an occurrence currently shown in the results")
+                    if reaction not in {"like", "dismiss"}:
+                        raise ValueError("reaction must be like or dismiss")
+                    action_id = body.get("action_id")
+                    if reaction == "dismiss" and (not isinstance(action_id, str) or not action_id.strip()):
+                        raise ValueError("dismissal requires a stable action_id")
+                    store.set_event_feedback(event_id, reaction, action_id=action_id)
+                    return self._send(200, {"ok": True,
+                                            "feedback": store.get_event_feedback().get(event_id)})
+                except ValueError as error:
+                    return self._send(409 if "action_id" in str(error) else 400,
+                                      {"error": str(error)})
+
+            if path == "/api/calendar/propose_add":
+                event_id = body.get("event_id")
+                if type(event_id) is not int or event_id not in session.last_event_ids:
+                    return self._send(400, {"error": "choose an occurrence currently shown in the results"})
+                return self._send(200, agent.propose_event_occurrence(session, event_id))
+
+            if path == "/api/calendar/cancel":
+                preview_id = str(body.get("preview_id") or "")
+                pending = session.pending_preview or {}
+                if pending.get("preview_id") != preview_id:
+                    return self._send(409, {"error": "preview is not pending for this session"})
+                calendar.cancel_calendar_preview(preview_id)
+                session.pending_preview = None
+                return self._send(200, {"cancelled": True, "changed": False})
+
+            if path == "/api/calendar/confirm":
+                preview_id = str(body.get("preview_id") or "")
+                pending = session.pending_preview or {}
+                if pending.get("preview_id") != preview_id:
+                    return self._send(409, {"error": "preview is not pending for this session"})
+                try:
+                    mutation = calendar_approval.read_preview(store, preview_id)
+                    token = calendar_approval.confirm_preview(store, preview_id)
+                    result = calendar.edit_calendar(
+                        mutation["action"], entry_id=mutation.get("entry_id"),
+                        approval_token=token, **mutation.get("changes", {}))
+                except PermissionError:
+                    session.pending_preview = None
+                    return self._send(409, {"error":
+                        "approval is expired, reused, mismatched, or stale; request a fresh preview"})
+                except ValueError as error:
+                    session.pending_preview = None
+                    return self._send(400, {"error":
+                        str(error) + "; request a fresh preview"})
+                session.pending_preview = None
+                return self._send(200, dict(result, entries=local_entries(store)))
+
+            return self._send(404, {"error": "not found"})
 
         def log_message(self, *args):
             pass

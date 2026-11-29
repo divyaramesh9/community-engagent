@@ -167,6 +167,13 @@ def fetch_publisher_detail(url):
         return "", "detail_fetch_failed"
 
 
+def extract_response_json(payload):
+    """Decode the non-thinking text parts of a generateContent response."""
+    parts = payload["candidates"][0]["content"]["parts"]
+    text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
+    return json.loads(text)
+
+
 def classify(events, model, key, *, retry=True):
     public = [
         {"id": event["event_id"], **{field: event.get(field) for field in FIELDS + DETAIL_FIELDS}}
@@ -205,8 +212,7 @@ def classify(events, model, key, *, retry=True):
             print(f"Gemini HTTP {error.code}; retrying after {delay}s "
                   f"(attempt {attempt + 1}/3).", file=sys.stderr)
             time.sleep(delay)
-    parts = result["candidates"][0]["content"]["parts"]
-    labels = json.loads("".join(part.get("text", "") for part in parts if not part.get("thought")))
+    labels = extract_response_json(result)
     ids = [label["id"] for label in labels]
     if sorted(ids) != sorted(event["event_id"] for event in events):
         raise ValueError("response has missing, extra, or duplicate event IDs")

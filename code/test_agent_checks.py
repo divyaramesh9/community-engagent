@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 
 import scrape_events
-from agent import Agent, InterpreterUnavailable
+from agent import Agent, InterpretationError, validate_interpretation
 from event_retrieval import NY
 from interpreter import RuleInterpreter
 from tools import EventSearchTools
@@ -23,14 +23,11 @@ from user_db import UserStore
 
 
 def next_weekday(weekday, weeks=1):
-    day = FIXED.date() + timedelta(
+    return FIXED.date() + timedelta(
         days=(weekday - FIXED.date().weekday()) % 7 + 7 * (weeks - 1))
-    if day <= FIXED.date():
-        day += timedelta(days=7)
-    return day
 
 
-FIXED = datetime.now(NY).replace(microsecond=0)
+FIXED = datetime.now(NY).replace(microsecond=0) + timedelta(days=2)
 SAT = next_weekday(5)
 SUN = next_weekday(6)
 TUE = next_weekday(1)
@@ -170,7 +167,7 @@ class TestSearchFlow(AgentCase):
                          "online")
 
     def test_request_overrides_saved_borough(self):
-        self.store.update_preferences({"borough": "Queens"})
+        self.store.update_preferences({"borough": "Queens", "borough_enforcement": "only"})
         stub = StubSearch({"events": [], "unverified_counts": {},
                            "eligible_count": 0})
         agent = self.make([
@@ -231,10 +228,17 @@ class TestRuleInterpreter(AgentCase):
         self.assertEqual(out["filter_updates"]["include_unknown_setting"], True)
         self.assertNotIn("setting", out["filter_updates"])
 
-    def test_calendar_request_is_message(self):
+    def test_calendar_request_is_structured_proposal(self):
         out = self.interpret("add that to my calendar")
-        self.assertEqual(out["action"], "message")
-        self.assertIn("aren't enabled", out["message"])
+        self.assertEqual(out["action"], "calendar")
+        self.assertEqual(out["calendar"]["operation"], "add_event")
+
+    def test_ordinal_position_cannot_be_converted_to_event_id(self):
+        with self.assertRaises(InterpretationError):
+            validate_interpretation({
+                "action": "calendar",
+                "calendar": {"operation": "add_event", "target": "event 2", "event_id": 2},
+            })
 
     def test_unsupported_cost(self):
         out = self.interpret("free events only")
@@ -390,11 +394,13 @@ class TestSafetyAndBounds(AgentCase):
         self.assertTrue(response["error"])
         self.assertIn("unavailable", response["message"])
 
-    def test_no_calendar_writes_possible(self):
+    def test_calendar_commit_and_approval_are_not_agent_methods(self):
         agent = self.make([{"action": "search", "query": "x"}])
         self.assertFalse(hasattr(agent, "edit_calendar"))
-        self.assertFalse(hasattr(agent, "preview_calendar_edit"))
-        self.assertFalse(hasattr(agent, "calendar_tools"))
+        self.assertFalse(hasattr(agent, "confirm_preview"))
+        self.assertFalse(hasattr(agent, "read_preview"))
+        # Chat/model output can only request a preview; it cannot supply an
+        # approval token or invoke the backend-only commit function.
 
 
 if __name__ == "__main__":

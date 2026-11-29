@@ -37,7 +37,7 @@ def call(key, model, generation_config, message, *, label=None):
         "weekday": "Friday",
         "session": {"query": None, "filters": {}, "travel": {},
                     "soft_preferences": [], "pending_clarification": None,
-                    "pending_relaxation": None, "last_event_ids": []},
+                    "pending_relaxation": None, "last_event_count": 0},
         "preferences": {},
         "history": [],
         "user": message,

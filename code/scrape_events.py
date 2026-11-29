@@ -27,7 +27,6 @@ import unicodedata
 
 
 NY = ZoneInfo("America/New_York")
-TODAY = datetime.now(NY).date()
 _source_dir = Path(__file__).resolve().parent
 DB = (_source_dir.parent if _source_dir.name == "code" else _source_dir) / "data" / "events.sqlite"
 
