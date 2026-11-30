@@ -24,7 +24,7 @@ from gemini_client import (DEFAULT_MODEL, MODELS_URL, TEMPORARY_HTTP_ERRORS,
 INTERPRETATION_SCHEMA = {
     "type": "OBJECT",
     "properties": {
-        "action": {"type": "STRING", "enum": ["search", "clarify", "message", "preferences", "calendar", "feedback"]},
+        "action": {"type": "STRING", "enum": ["search", "clarify", "message", "preferences", "calendar", "feedback", "travel_weather"]},
         "reset": {"type": "BOOLEAN"},
         "query": {"type": "STRING"},
         "filter_updates": {
@@ -62,6 +62,7 @@ INTERPRETATION_SCHEMA = {
         "preference_clears": {"type": "ARRAY", "items": {"type": "STRING"}},
         "calendar": {"type": "OBJECT"},
         "feedback": {"type": "OBJECT"},
+        "travel_weather": {"type": "OBJECT"},
     },
     "required": ["action"],
 }
@@ -75,16 +76,22 @@ Output fields:
 - action: "search" to run the event search, "clarify" to ask a question,
   "message" to reply without searching, "preferences" for an explicit
   remember/update/forget-preference request, "calendar" for a calendar
-  add/edit/remove proposal, or "feedback" for an explicit like/dismissal.
+  add/edit/remove proposal, "feedback" for an explicit like/dismissal, or
+  "travel_weather" for a standalone question about travel time or weather
+  for an already displayed occurrence.
 - reset: true when the message starts a new, unrelated search. false when
   it refines the current search (the session keeps unaffected filters).
 - query: the activity or topic to rank on, e.g. "volunteer at a park
   cleanup". Keep it topical, not a restatement of filters. NEVER return
   action=search without a query when session.query is null: if the user's
   message names an activity, topic, or event type (e.g. "park cleanups",
-  "community board meetings"), copy that phrase into query. Only omit
-  query when the session already has a usable topic. If there is truly no
-  topic anywhere, use action=clarify instead of action=search.
+  "community board meetings"), copy that phrase into query. When the user
+  broadly asks for "events", "any event", or "opportunities" without
+  naming a narrower topic, use query="civic and community events"
+  rather than inheriting an unrelated earlier topic. Only omit query when
+  the session already has a usable topic and the user is refining that
+  search. If there is truly no topic or broad-browse wording anywhere,
+  use action=clarify instead of action=search.
 - filter_updates: hard requirements only. Supported keys: date_from,
   date_to (YYYY-MM-DD), weekdays (array, Monday=0 to Sunday=6),
   start_time_from, start_time_to (local HH:MM), boroughs (array; Bronx,
@@ -117,6 +124,19 @@ Output fields:
   borough_enforcement="prefer", never a hard borough-only restriction.
 - preference_clears: persistent preference keys to forget, only for an
   explicit forget/clear request. Use the supported key names above.
+- travel_weather: one object when action="travel_weather":
+  {"travel": boolean, "weather": boolean,
+   "target": user words identifying the displayed occurrence, preserving
+   names, ordinals, days, and times exactly as references,
+   "origin": explicit starting place only if the user supplies one in this
+   request, "method": car|public transit|walk|bike,
+   "departure_time": the user's departure date/time wording or ISO time,
+   "attendance": "in_person"|"remote" only when the user specifies it}.
+  Use this for questions such as "how long would it take to get there?",
+  "can I bike to the second event?", or "what's the weather for that
+  shift?". Do not use it when travel/weather is a hard requirement for a
+  new or refined search. Never invent an origin, destination, route,
+  schedule, or forecast.
 - feedback: one object when action="feedback":
   {"reaction": "like"|"dismiss", "target": user words identifying the shown
    occurrence, preserving event names, ordinals, days, and times exactly as
@@ -147,6 +167,16 @@ Output fields:
 Rules:
 - Resolve relative dates with the supplied NYC date. "this weekend"
   means the coming Saturday and Sunday; use date_from and date_to.
+  "next week" means the next Monday through Sunday after the current
+  week. "next month" means the first through last day of the next
+  calendar month.
+- Direct location wording such as "in the Bronx" or "within Brooklyn" is
+  a hard borough requirement and must appear in filter_updates.boroughs.
+  Never drop it or replace it with a different borough.
+- "Across all five boroughs", "citywide", and similar wording mean no
+  borough narrowing: do not set a borough filter and do not carry over or
+  invent a soft/preferred borough. This explicit citywide scope overrides
+  saved borough preferences for the current search.
 - A bare day name in a follow-up ("actually Sunday instead") replaces the
   previous date intent: set weekdays to that day and remove date_from
   and date_to, or set explicit dates — keep other filters.
@@ -163,10 +193,13 @@ Rules:
 - One-time search constraints are session-only. Do not use
   action="preferences" unless the user explicitly asks for a persistent
   preference or uses habitual-preference wording.
-- If the request lacks a usable topic and no prior topic or interests
-  exist, use action=clarify — a filter-only request cannot be ranked.
+- If the request lacks both a usable topic and broad-browse wording, and
+  no prior topic or interests exist, use action=clarify — a filter-only
+  request cannot be ranked.
 - Ask at most one short clarifying question; only when truly needed.
-- Never invent filters, events, links, or capabilities.
+- Never invent filters, events, links, routes, weather, or capabilities.
+- Standalone travel/weather answers must not alter search filters, saved
+  preferences, or calendar entries.
 - Omit fields that don't apply instead of emitting empty strings, empty
   arrays, or empty objects.
 
@@ -183,7 +216,13 @@ Input context {"today": "2026-11-27", "weekday": "Friday", "session": {"query": 
 Correct output {"action": "search", "reset": false, "filter_updates": {"weekdays": [6]}, "remove_filters": ["date_from", "date_to"]}
 
 Input context {"today": "2026-11-27", "weekday": "Friday", "session": {"query": null, "filters": {}}, "user": "outdoor events on saturday morning"}
-Correct output {"action": "clarify", "clarify": "What kind of outdoor activity should I look for — for example park cleanups, gardening, or trail stewardship?"}"""
+Correct output {"action": "search", "reset": false, "query": "civic and community events", "filter_updates": {"setting": "outdoor", "weekdays": [5], "start_time_to": "12:00"}}
+
+Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": "soup kitchens", "filters": {}}, "user": "events in the bronx next week"}
+Correct output {"action": "search", "reset": true, "query": "civic and community events", "filter_updates": {"boroughs": ["Bronx"], "date_from": "2026-12-07", "date_to": "2026-12-13"}}
+
+Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": null, "filters": {}}, "preferences": {"borough": "Manhattan", "borough_enforcement": "prefer"}, "user": "voter registration or campaigning events across all five boroughs next month"}
+Correct output {"action": "search", "reset": false, "query": "voter registration or campaigning events", "filter_updates": {"date_from": "2026-12-01", "date_to": "2026-12-31"}}"""
 
 
 class GeminiInterpreter:
@@ -247,7 +286,7 @@ UNSUPPORTED = [
      "I can't filter by cost — the catalog doesn't track prices."),
     (re.compile(r"\baccessib|wheelchair|ada\b", re.I),
      "I can't filter by accessibility — check the publisher link for details."),
-    (re.compile(r"\bzip ?code|\b\d{5}\b|within \d+ ?mi|miles? of|near me\b", re.I),
+    (re.compile(r"\bzip ?code|\b\d{5}\b|within \d+\s*(?:mi|miles?)\b|miles? of|near me\b", re.I),
      "I can't filter by ZIP code or distance radius, but I can filter by "
      "borough, neighborhood text, or a maximum travel time from an address."),
     (re.compile(r"\bspots? left|\bavailab|sign ?up|register|capacity\b", re.I),
@@ -296,6 +335,9 @@ class RuleInterpreter:
         preference_intent = self._preference_intent(text, lower)
         if preference_intent:
             return preference_intent
+        travel_weather = self._travel_weather_intent(text, lower, session)
+        if travel_weather:
+            return travel_weather
         for pattern, explanation in UNSUPPORTED:
             if pattern.search(text):
                 return {"action": "message", "message": explanation}
@@ -319,6 +361,19 @@ class RuleInterpreter:
             saturday = self._next_weekday(5) + timedelta(weeks=weekend_weeks)
             update["date_from"], update["date_to"] = (
                 saturday.isoformat(), (saturday + timedelta(days=1)).isoformat())
+            remove.add("weekdays")
+        elif re.search(r"\bnext week\b", lower):
+            today = self.now().date()
+            start = today + timedelta(days=(7 - today.weekday()) or 7)
+            update["date_from"], update["date_to"] = (
+                start.isoformat(), (start + timedelta(days=6)).isoformat())
+            remove.add("weekdays")
+        elif re.search(r"\bnext month\b", lower):
+            today = self.now().date()
+            start = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+            following = (start + timedelta(days=32)).replace(day=1)
+            update["date_from"], update["date_to"] = (
+                start.isoformat(), (following - timedelta(days=1)).isoformat())
             remove.add("weekdays")
         elif re.search(r"\btoday\b|\btomorrow\b", lower):
             day = self.now().date() + timedelta(
@@ -370,19 +425,25 @@ class RuleInterpreter:
             origin = re.search(r"\bfrom\s+([a-z0-9 ,.'-]+?)(?:\s*(?:,|\.|!|by|on|in)\b|$)", text, re.I)
             if origin:
                 travel["origin"] = origin.group(1).strip(" ,.")
+        precipitation = re.search(
+            r"(?:under|within|less than|at most|max(?:imum)?)\s*(\d{1,3})\s*%\s*"
+            r"(?:chance of\s*)?(?:rain|precipitation)\b", lower)
+        if precipitation:
+            update["max_precipitation_probability"] = int(precipitation.group(1))
         if re.search(r"\bavoid (?:my )?(?:calendar|conflicts?)|free (?:on|in) my calendar\b", lower):
             update["avoid_calendar_conflicts"] = True
 
         is_filter_only = update and not re.search(
-            r"\b(?:clean|volunteer|park|meeting|board|hearing|town hall|"
-            r"workshop|tutor|pantry|food|garden|plant|protest|rally|"
+            r"\b(?:clean|volunteer|park|meetings?|board|hearing|town hall|"
+            r"workshop|tutor|pantry|food|garden|plant|protest|rally|civic|"
             r"orient|train|help|serve|senior|mutual aid|library|river|"
-            r"trail|beach|steward)\b", lower)
+            r"trail|beach|steward|voter|registration|campaign(?:ing)?)\b", lower)
 
         if re.search(r"\binstead\b|\bactually\b|\bjust\b|\bonly\b", lower) or is_filter_only:
             reset = False
         else:
-            reset = bool(session.get("query") or session.get("filters"))
+            reset = bool((session.get("query") or session.get("filters"))
+                     and not session.get("pending_clarification"))
         out = {"action": "search", "reset": reset,
                "filter_updates": update,
                "remove_filters": sorted(remove)}
@@ -401,6 +462,84 @@ class RuleInterpreter:
                               "with those requirements?")
         return out
 
+    def _travel_weather_intent(self, text, lower, session):
+        """Recognize standalone travel/weather follow-ups offline.
+
+        Search constraints such as "within 30 minutes" remain search filters;
+        this intent is only for questions about an existing displayed result.
+        """
+        weather = bool(re.search(r"\bweather\b|\bforecast\b|\brain(?:ing)?\b|\bprecipitation\b", lower))
+        travel = bool(re.search(
+            r"\bhow long\b|\btravel time\b|\bget there\b|\bgetting there\b|"
+            r"\bget to\b|\bgetting to\b|"
+            r"\bcommute\b|\bbike(?:able)?\b|\bwalk(?:able)?\b|\bdrive\b|"
+            r"\btransit\b|\bsubway\b|\bbus\b|\broute\b|\bdirections\b", lower))
+        if not (weather or travel):
+            return None
+        refers = bool(re.search(
+            r"\b(?:there|that|this|it|event|shift|meeting|first|second|third|"
+            r"fourth|fifth|sixth|seventh|eighth|option|result|row|occurrence)\b|\b\d+(?:st|nd|rd|th)\b", lower))
+        questionish = bool(re.match(
+            r"^(?:how|what|what's|whats|when|can|could|would|is|will|do|does)\b", lower)
+            or text.rstrip().endswith("?"))
+        search_requirement = bool(
+            re.search(r"\b(?:find|show|search|look for|filter|narrow|refine)\b", lower)
+            or (re.search(r"\b(?:only|require|must|at most|less than|within|under)\b", lower)
+                and re.search(r"\b(?:events?|opportunities?|shifts?|listings?|results?)\b", lower)))
+        if search_requirement and not re.search(r"\b(?:there|that|this)\b", lower):
+            return None
+        if not refers and (not session.get("last_event_count") or not questionish):
+            return None
+
+        ordinal = re.search(
+            r"\b((?:the\s+)?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))\s+(?:event|shift|meeting|option|result|one|row|occurrence))\b",
+            lower)
+        timed = re.search(
+            r"\b((?:that|this|the)\s+(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday|\d{1,2}(?::\d{2})?\s*(?:am|pm))\s+(?:event|shift|meeting))\b",
+            lower)
+        cardinal = re.search(
+            r"\b((?:event|shift|meeting|option|result|row|occurrence)\s+\d{1,2})\b",
+            lower)
+        target = (ordinal or timed or cardinal)
+        request = {"travel": travel, "weather": weather,
+                   "target": target.group(1) if target else "that"}
+        method = None
+        if re.search(r"\bbike\b|\bbiking\b|\bcycl(?:e|ing)\b", lower):
+            method = "bike"
+        elif re.search(r"\bwalk\b|\bwalking\b", lower):
+            method = "walk"
+        elif re.search(r"\bdrive\b|\bdriving\b|\bcar\b", lower):
+            method = "car"
+        elif re.search(r"\btransit\b|\bsubway\b|\bbus\b|\btrain\b", lower):
+            method = "public transit"
+        if method:
+            request["method"] = method
+        origin = re.search(r"\bfrom\s+(.+?)\s+to\s+(?:this|that|the|there|my\b)", text, re.I)
+        if not origin:
+            origin = re.search(r"\b(?:leaving|starting)\s+from\s+(.+?)(?:\s*(?:,|\.)|$)", text, re.I)
+        if origin:
+            request["origin"] = origin.group(1).strip(" ,.;?")
+        if re.search(r"\bin person\b|\bon[- ]site\b|\bphysical(?:ly)?\b", lower):
+            request["attendance"] = "in_person"
+        elif re.search(r"\bremote(?:ly)?\b|\bonline\b|\bvirtual(?:ly)?\b", lower):
+            request["attendance"] = "remote"
+        departure = re.search(
+            r"\b(?:leav(?:e|ing)|depart(?:ing)?)\s+(?:at\s+)?((?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)?\s*"
+            r"(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|am|pm)?|now)\b",
+            lower)
+        iso_departure = re.search(
+            r"\b(?:leav(?:e|ing)|depart(?:ing)?)\s+(?:at\s+)?"
+            r"(\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}(?::\d{2})?(?:z|[+-]\d{2}:?\d{2})?)",
+            lower)
+        if iso_departure:
+            iso_value = iso_departure.group(1).replace(" ", "T").replace("t", "T", 1)
+            if iso_value.endswith("z"):
+                iso_value = iso_value[:-1] + "Z"
+            request["departure_time"] = iso_value
+        elif departure and departure.group(1).strip() != "now":
+            request["departure_time"] = departure.group(1).strip()
+        return {"action": "travel_weather", "travel_weather": request}
+
     def _feedback_intent(self, text, lower):
         """Extract explicit like/dismiss feedback; never infer it."""
         negative = re.search(
@@ -408,7 +547,8 @@ class RuleInterpreter:
             r"don't show|do not show|not interested|hide)\b", lower)
         positive = (re.search(r"\b(?:like|liked|love|loved)\b", lower)
                     and not negative
-                    and not re.search(r"\b(?:would|could|should|'d)\s+(?:like|love)\b", lower))
+                    and not re.search(r"\b(?:would|could|should|'d)\s+(?:like|love)\b", lower)
+                    and not re.search(r"\b(?:be|is|was|were|are)\s+like\b", lower))
         reaction = "dismiss" if negative else ("like" if positive else None)
         if reaction is None:
             return None

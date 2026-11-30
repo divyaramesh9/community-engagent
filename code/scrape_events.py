@@ -11,6 +11,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -30,8 +31,8 @@ NY = ZoneInfo("America/New_York")
 _source_dir = Path(__file__).resolve().parent
 DB = (_source_dir.parent if _source_dir.name == "code" else _source_dir) / "data" / "events.sqlite"
 
-def fetch(url):
-    response = subprocess.run(["curl", "-fsSL", "--max-time", "35", url],
+def fetch(url, timeout=35):
+    response = subprocess.run(["curl", "-fsSL", "--max-time", str(timeout), url],
                               capture_output=True, check=True)
     return html.fromstring(response.stdout.decode("utf-8", errors="replace"))
 
@@ -305,6 +306,17 @@ CREATE TABLE IF NOT EXISTS event_sources (
     PRIMARY KEY (source_name, source_occurrence_key)
 );
 
+CREATE TABLE IF NOT EXISTS source_refresh_status (
+    source_name TEXT PRIMARY KEY,
+    last_run_id TEXT,
+    last_attempt_at TEXT,
+    last_attempt_success INTEGER NOT NULL DEFAULT 0,
+    last_count INTEGER,
+    last_success_at TEXT,
+    last_success_run_id TEXT,
+    last_failure_summary TEXT
+);
+
 CREATE INDEX IF NOT EXISTS events_by_date ON events(start_date, borough);
 CREATE INDEX IF NOT EXISTS sources_by_event ON event_sources(event_id);
 """
@@ -449,6 +461,175 @@ def backfill_location_fields(db):
                        (fingerprint(new), old["event_id"]))
 
 
+def sanitize_failure(error):
+    """Short, single-line failure text suitable for operator status output."""
+    text = " ".join(str(error).split())
+    text = re.sub(r"(?i)(api[_-]?key|key|token|secret)=([^\s&]+)", r"\1=[redacted]", text)
+    return text[:240] or error.__class__.__name__
+
+
+def record_source_result(db, source, run_id, success, *, count=None, error=None, now=None):
+    """Record one source attempt without erasing the previous success time.
+
+    A successful empty scrape is still a success: count may be zero. Failed
+    attempts update only attempt/failure fields and preserve last_success_at.
+    """
+    stamp = (now or datetime.now(NY)).isoformat(timespec="seconds")
+    failure = None if success else sanitize_failure(error or "refresh failed")
+    with db:
+        db.execute(
+            """
+            INSERT INTO source_refresh_status
+                (source_name, last_run_id, last_attempt_at, last_attempt_success,
+                 last_count, last_success_at, last_success_run_id, last_failure_summary)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source_name) DO UPDATE SET
+                last_run_id = excluded.last_run_id,
+                last_attempt_at = excluded.last_attempt_at,
+                last_attempt_success = excluded.last_attempt_success,
+                last_count = excluded.last_count,
+                last_failure_summary = excluded.last_failure_summary,
+                last_success_at = CASE WHEN excluded.last_attempt_success = 1
+                    THEN excluded.last_attempt_at
+                    ELSE source_refresh_status.last_success_at END,
+                last_success_run_id = CASE WHEN excluded.last_attempt_success = 1
+                    THEN excluded.last_success_run_id
+                    ELSE source_refresh_status.last_success_run_id END
+            """,
+            (source, run_id, stamp, int(bool(success)), count,
+             stamp if success else None, run_id if success else None, failure),
+        )
+
+
+class RefreshLock:
+    """Small cross-process lock file for the catalog's refresh writer.
+
+    On POSIX systems this uses an advisory flock on a stable lock-file inode,
+    so a crashed process releases the lock automatically and the file does not
+    need to be deleted. The exclusive-file fallback is only for platforms
+    without flock.
+    """
+
+    def __init__(self, db_path, *, stale_after_seconds=6 * 3600):
+        self.path = Path(str(db_path) + ".refresh.lock")
+        self.stale_after_seconds = stale_after_seconds
+        self.fd = None
+        self.uses_flock = False
+
+    def acquire(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None
+        if fcntl is not None:
+            try:
+                self.fd = os.open(self.path, os.O_CREAT | os.O_WRONLY)
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.uses_flock = True
+            except (BlockingIOError, OSError):
+                if self.fd is not None:
+                    os.close(self.fd)
+                    self.fd = None
+                return False
+        else:
+            try:
+                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    age = datetime.now().timestamp() - self.path.stat().st_mtime
+                    if age <= self.stale_after_seconds:
+                        return False
+                    os.unlink(self.path)  # stale lock artifact, not catalog data
+                    self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                except (OSError, FileNotFoundError):
+                    return False
+        os.ftruncate(self.fd, 0)
+        os.write(self.fd, f"pid={os.getpid()} started={datetime.now(NY).isoformat()}\n".encode())
+        return True
+
+    def release(self):
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            if self.uses_flock:
+                try:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except (ImportError, OSError):
+                    pass
+            os.close(fd)
+            if not self.uses_flock:
+                try:
+                    os.unlink(self.path)
+                except FileNotFoundError:
+                    pass
+            self.uses_flock = False
+
+
+def catalog_freshness(db_path=DB, *, now=None):
+    """Read-only operator view of source refresh freshness.
+
+    Returns configured sources even when no run has been recorded. A source is
+    stale when it has never succeeded or its latest success is over 24 hours old.
+    """
+    current = now or datetime.now(NY)
+    path = Path(db_path)
+    if not path.exists():
+        return {"error": "catalog_missing", "catalog": str(path), "sources": [],
+                "latest_run_partial_failure": False}
+    uri = path.resolve().as_uri() + "?mode=ro"
+    try:
+        with sqlite3.connect(uri, uri=True) as db:
+            db.row_factory = sqlite3.Row
+            table = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_refresh_status'"
+            ).fetchone()
+            rows = {row["source_name"]: dict(row) for row in db.execute(
+                "SELECT * FROM source_refresh_status")} if table else {}
+    except sqlite3.Error as error:
+        return {"error": "catalog_unavailable", "detail": sanitize_failure(error),
+                "catalog": str(path), "sources": [], "latest_run_partial_failure": False}
+
+    sources = []
+    latest_attempt = None
+    latest_run = None
+    ordered_sources = [source for source, _url, _parser, _borough in SOURCES]
+    ordered_sources += sorted(set(rows) - set(ordered_sources))
+    for source in ordered_sources:
+        row = rows.get(source) or {}
+        success_at = row.get("last_success_at")
+        stale = True
+        if success_at:
+            try:
+                stale = (current - datetime.fromisoformat(success_at)).total_seconds() > 24 * 3600
+            except (TypeError, ValueError):
+                stale = True
+        attempted_at = row.get("last_attempt_at")
+        if attempted_at:
+            try:
+                parsed_attempt = datetime.fromisoformat(attempted_at)
+                if latest_attempt is None or parsed_attempt > latest_attempt:
+                    latest_attempt = parsed_attempt
+                    latest_run = row.get("last_run_id")
+            except (TypeError, ValueError):
+                pass
+        sources.append({
+            "source": source,
+            "last_attempt_at": attempted_at,
+            "last_attempt_success": bool(row.get("last_attempt_success")) if row else False,
+            "last_success_at": success_at,
+            "last_count": row.get("last_count"),
+            "stale_over_24h": stale,
+            "failure": row.get("last_failure_summary"),
+        })
+    partial = bool(latest_run and any(
+        row.get("last_run_id") == latest_run and not row.get("last_attempt_success")
+        for row in rows.values()))
+    return {"catalog": str(path), "generated_at": current.isoformat(timespec="seconds"),
+            "sources": sources, "latest_run_id": latest_run,
+            "latest_run_partial_failure": partial}
+
+
 def prepare_database(db):
     db.execute("PRAGMA journal_mode=WAL")
     db.executescript(SCHEMA)
@@ -485,28 +666,83 @@ def is_cancelled(row):
     )
 
 
+def salesforce_time(value, formatted=None):
+    if isinstance(value, str) and re.match(r"\d{2}:\d{2}", value):
+        return value[:5]
+    return clock(formatted) if formatted else None
+
+
+def new_york_cares_sessions(source_url):
+    match = re.fullmatch(r"/project/([A-Za-z0-9]+)/?", urlsplit(source_url or "").path)
+    if not match:
+        return []
+    endpoint = (
+        "https://www.newyorkcares.org/api/session/retrieve/"
+        f"{match.group(1)}?html=true&variant=detail"
+    )
+    doc = fetch(endpoint, timeout=10)
+    scripts = doc.xpath('//script[@id="session-tl-data"]/text()')
+    if not scripts:
+        return []
+    payload = json.loads(scripts[0].strip())
+    if not isinstance(payload, list):
+        return []
+    rows = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("Public_Session_Name__c") or item.get("Public_Project_Name__tl")
+        day = item.get("Session_Start_Date__c")
+        start = salesforce_time(item.get("Session_Start_Time__c"), item.get("Session_Start_Time_Formatted__c"))
+        if not title or not day or not start:
+            continue
+        rows.append(record(
+            title, source_url, day, "volunteer_shift",
+            organizer=item.get("Community_Partner_Name__c") or item.get("Community_Partner_Name__tl"),
+            start_time=start,
+            end_time=salesforce_time(item.get("Session_End_Time__c"), item.get("Session_End_Time_Formatted__c")),
+            end_date=item.get("Session_End_Date__c") or None,
+            location_text=item.get("Borough__c"), borough=item.get("Borough__c"),
+            venue_name=item.get("Location_Name__tl"),
+            status="scheduled" if item.get("Status__c") == "Published" else "unconfirmed",
+        ))
+    return rows
+
+
 def live_source_verifier():
-    """Reload each relevant publisher calendar at most once per search."""
+    """Reload each relevant publisher calendar or project feed at most once per search."""
     sources = {name: (url, parser, borough) for name, url, parser, borough in SOURCES}
     listings = {}
 
     def verify(event, refs):
         event = dict(event)
         verified = set()
-        for name, key, _ in refs:
+        for name, key, source_url in refs:
             if name not in sources:
                 continue
             if name not in listings:
-                url, parser, borough = sources[name]
+                if name == "New York Cares":
+                    listings[name] = {}
+                else:
+                    url, parser, borough = sources[name]
+                    try:
+                        by_key = {}
+                        for listing in parser(url, name, borough):
+                            row = normalize_location_fields(listing)
+                            by_key.setdefault(row.get("key", row["source_url"]), []).append(row)
+                        listings[name] = by_key
+                    except (OSError, subprocess.SubprocessError, etree.LxmlError, ValueError, IndexError, KeyError,
+                            TypeError, AttributeError):
+                        listings[name] = {}
+            if name == "New York Cares" and key not in listings[name]:
                 try:
-                    by_key = {}
-                    for listing in parser(url, name, borough):
-                        row = normalize_location_fields(listing)
-                        by_key.setdefault(row.get("key", row["source_url"]), []).append(row)
-                    listings[name] = by_key
+                    listings[name][key] = [
+                        normalize_location_fields(listing)
+                        for listing in new_york_cares_sessions(source_url or key)
+                    ]
                 except (OSError, subprocess.SubprocessError, etree.LxmlError, ValueError, IndexError, KeyError,
                         TypeError, AttributeError):
-                    listings[name] = {}
+                    listings[name][key] = []
             for row in listings[name].get(key, ()):
                 if row["start_date"] != event["start_date"]:
                     continue
@@ -758,6 +994,8 @@ def print_metadata_coverage(db):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--db", type=Path, default=DB,
+                        help="event catalog path (default: the app's durable data/events.sqlite)")
     parser.add_argument("--gemini-max-requests", type=int,
                         help="optional Gemini request cap per refresh, including retries (0 disables enrichment)")
     parser.add_argument("--gemini-model", default=DEFAULT_MODEL)
@@ -767,42 +1005,63 @@ def main(argv=None):
     if ((args.gemini_max_requests is not None and args.gemini_max_requests < 0)
             or not re.fullmatch(r"[a-zA-Z0-9._-]+", args.gemini_model)):
         parser.error("use a nonnegative request limit and a bare Gemini model name")
-    if args.normalize_locations_only and not DB.is_file():
-        parser.error(f"event catalog not found: {DB}")
+    db_path = args.db
+    if args.normalize_locations_only and not db_path.is_file():
+        parser.error(f"event catalog not found: {db_path}")
+
+    lock = RefreshLock(db_path)
+    if not lock.acquire():
+        print(f"refresh already in progress for {db_path}; not starting an overlapping job",
+              file=sys.stderr)
+        return 2
+
     key = os.environ.get("GEMINI_API_KEY", "").strip()
-    DB.parent.mkdir(parents=True, exist_ok=True)
+    run_id = uuid.uuid4().hex
     failures = 0
-    with sqlite3.connect(DB) as db:
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys = ON")
-        prepare_database(db)
-        if args.normalize_locations_only:
-            print(f"Normalized location fields in {DB}")
-            return 0
-        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            jobs = {
-                source: pool.submit(list, parser(url, source, borough))
-                for source, url, parser, borough in SOURCES
-            }
-            # Fetch concurrently but import in a consistent source order.
-            for source, job in jobs.items():
-                try:
-                    count = save(db, source, job.result())
-                    print(f"{source}: {count} listings checked", flush=True)
-                except Exception as exc:
-                    failures += 1
-                    print(f"{source}: refresh failed: {exc}", file=sys.stderr)
-        update_statuses(db)
-        if key and args.gemini_max_requests != 0:
-            requests, enriched = enrich_catalog(db, key, args.gemini_model, args.gemini_max_requests, jobs)
-            print(f"Gemini enrichment: {enriched} listings processed in {requests} requests")
-        for row in db.execute(
-            "SELECT status, COUNT(*) AS n FROM events GROUP BY status ORDER BY status"
-        ):
-            print(f"{row['status']}: {row['n']}")
-        print_metadata_coverage(db)
-    print(DB)
-    return int(bool(failures))
+    try:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db_path, timeout=30) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys = ON")
+            prepare_database(db)
+            if args.normalize_locations_only:
+                print(f"Normalized location fields in {db_path}")
+                return 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+                jobs = {
+                    source: pool.submit(list, parser(url, source, borough))
+                    for source, url, parser, borough in SOURCES
+                }
+                # Fetch concurrently but import in a consistent source order.
+                # A source can commit partial success even when another fails.
+                for source, job in jobs.items():
+                    try:
+                        count = save(db, source, job.result())
+                        record_source_result(db, source, run_id, True, count=count)
+                        print(f"{source}: {count} listings checked", flush=True)
+                    except Exception as exc:
+                        failures += 1
+                        try:
+                            record_source_result(db, source, run_id, False, error=exc)
+                        except sqlite3.Error:
+                            pass
+                        print(f"{source}: refresh failed: {sanitize_failure(exc)}", file=sys.stderr)
+            update_statuses(db)
+            if key and args.gemini_max_requests != 0:
+                requests, enriched = enrich_catalog(db, key, args.gemini_model, args.gemini_max_requests, jobs)
+                print(f"Gemini enrichment: {enriched} listings processed in {requests} requests")
+            for row in db.execute(
+                "SELECT status, COUNT(*) AS n FROM events GROUP BY status ORDER BY status"
+            ):
+                print(f"{row['status']}: {row['n']}")
+            print_metadata_coverage(db)
+        print(db_path)
+        return int(bool(failures))
+    except sqlite3.Error as exc:
+        print(f"catalog refresh unavailable: {sanitize_failure(exc)}", file=sys.stderr)
+        return 2
+    finally:
+        lock.release()
 
 
 if __name__ == "__main__":

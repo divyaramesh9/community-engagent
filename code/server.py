@@ -22,13 +22,16 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import sys
+import time
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent import Agent, PREFERENCE_KEYS, validate_preference_updates
 import calendar_approval
+from scrape_events import catalog_freshness, prepare_database
 from event_retrieval import DB_PATH as EVENT_DB_PATH, NY, STOP_WORDS, rank_score, words
 from tools import CalendarTools, EventSearchTools
 from user_db import DB_PATH as USER_DB_PATH, UserStore
@@ -103,6 +106,7 @@ PAGE = """<!doctype html>
       <div class="small">Blank optional fields are cleared when saved.</div>
     </form><div id="prefmsg" class="small"></div>
   </section>
+  <section><h3>Source freshness <button id="refreshfresh">Refresh</button></h3><div id="freshness">Loading…</div></section>
   <section><h3>Dev trace</h3><pre id="devlog"></pre></section>
 </div>
 <script>
@@ -146,8 +150,15 @@ function links(urls) {
     s.appendChild(externalLink(u, 'publisher')); s.append(' '); });
   return s;
 }
+function prettyDate(iso) {
+  const m = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(iso || '');
+  if (!m) return iso || 'date unknown';
+  const months = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+  return months[Number(m[2]) - 1] + ' ' + Number(m[3]) + ', ' + m[1];
+}
 function when(e) {
-  let t = e.start_date || 'date unknown';
+  let t = e.start_date ? prettyDate(e.start_date) : 'date unknown';
   if (e.start_time) t += ' · ' + e.start_time + (e.end_time ? '–' + e.end_time : '');
   t += ' ' + (e.timezone || '');
   return t;
@@ -170,9 +181,9 @@ function occurrenceControls(o, host) {
   addcal.onclick = () => proposeAdd(o.event_id);
   row.append(like, dismiss, addcal); host.appendChild(row);
 }
-function occurrenceRow(o, parent) {
+function occurrenceRow(o, parent, occurrencePosition) {
   const od = document.createElement('div'); od.className = 'occ';
-  od.textContent = '↳ ' + when(o) + ' — ' +
+  od.textContent = '↳ row ' + occurrencePosition + ': ' + when(o) + ' — ' +
     (o.display_location || parent.display_location || 'Location not published') +
     ' (' + (o.setting_label || parent.setting_label || 'setting unverified') + ') ';
   od.appendChild(links(o.source_urls && o.source_urls.length ? o.source_urls : parent.source_urls));
@@ -181,9 +192,10 @@ function occurrenceRow(o, parent) {
   occurrenceControls(o, od);
   parent.element.appendChild(od);
 }
-function card(e) {
+function card(e, positions) {
+  positions.card += 1;
   const d = document.createElement('div'); d.className = 'card';
-  const h = document.createElement('h4'); h.textContent = e.title || 'Untitled';
+  const h = document.createElement('h4'); h.textContent = 'Event ' + positions.card + ': ' + (e.title || 'Untitled');
   d.appendChild(h);
   const m = document.createElement('div'); m.className = 'meta';
   m.textContent = [when(e), e.display_location,
@@ -203,7 +215,7 @@ function card(e) {
                   setting_label: e.setting_label, source_urls: e.source_urls || [],
                   registration_url: e.registration_url};
   const options = (e.occurrences && e.occurrences.length ? e.occurrences : [e]);
-  options.forEach(o => occurrenceRow(o, holder));
+  options.forEach(o => occurrenceRow(o, holder, ++positions.occurrence));
   log.appendChild(d); log.scrollTop = log.scrollHeight;
 }
 async function proposeAdd(eventId) {
@@ -321,7 +333,28 @@ async function loadCalendar() {
     });
   } catch (e) { box.textContent = 'Could not load calendar: ' + e.message; }
 }
+async function loadFreshness() {
+  const box = document.getElementById('freshness'); box.textContent = 'Loading…';
+  try {
+    const data = await api('/api/freshness?session_id=' + encodeURIComponent(sid));
+    box.textContent = '';
+    if (data.error) { box.textContent = 'Freshness unavailable: ' + data.error; return; }
+    const summary = document.createElement('div'); summary.className = 'small';
+    summary.textContent = 'Latest refresh run: ' + (data.latest_run_id || 'none recorded') +
+      (data.latest_run_partial_failure ? ' · partially failed' : '');
+    box.appendChild(summary);
+    (data.sources || []).forEach(src => {
+      const d = document.createElement('div'); d.className = 'small';
+      const success = src.last_success_at || 'never';
+      d.textContent = src.source + ': last success ' + success +
+        (src.stale_over_24h ? ' · stale (>24h or never)' : ' · fresh') +
+        (src.failure ? ' · last error: ' + src.failure : '');
+      box.appendChild(d);
+    });
+  } catch (e) { box.textContent = 'Could not load freshness: ' + e.message; }
+}
 document.getElementById('refreshcal').onclick = loadCalendar;
+document.getElementById('refreshfresh').onclick = loadFreshness;
 async function send() {
   const inp = document.getElementById('in'), text = inp.value.trim();
   if (!text) return;
@@ -331,7 +364,8 @@ async function send() {
     const res = await post('/api/chat', {message: text});
     wait.remove();
     add('bot' + (res.error ? ' err' : ''), res.message);
-    (res.events || []).forEach(card);
+    const positions = {card: 0, occurrence: 0};
+    (res.events || []).forEach(e => card(e, positions));
     if (res.proposal) loadPreview(res.proposal.preview_id);
     if (res.preferences) prefFill(res.preferences);
     devlog.textContent = JSON.stringify(
@@ -352,10 +386,12 @@ document.getElementById('reset').onclick = async () => {
   fetch('/api/health').then(r => r.json()).then(h => {
     document.getElementById('status').textContent =
       'catalog: ' + h.catalog + ' · ranker: ' + h.ranker +
-      ' · interpreter: ' + h.interpreter + ' · publisher verification: ' +
-      (h.verify ? 'on' : 'off') + ' · maps key: ' + (h.maps_key ? 'set' : 'unset');
+      ' · interpreter: ' + h.interpreter + ' · startup ' + h.startup_ms + ' ms' +
+      ' · publisher verification: ' +
+      (h.verify ? 'on' : 'off') + ' · maps key: ' + (h.maps_key ? 'set' : 'unset') +
+      (h.provider_outage_demo ? ' · OFFLINE PROVIDER-OUTAGE DEMO: ' + h.provider_outage_demo : '');
   });
-  loadPrefs(); loadCalendar();
+  loadPrefs(); loadCalendar(); loadFreshness();
 })();
 </script></body></html>"""
 
@@ -367,8 +403,10 @@ class LexicalRanker:
         return self.rank_candidates(query, events, min(limit, 8))
 
     def rank_candidates(self, query, events, limit):
-        if not query.strip() or not events or not limit:
+        if not events or not limit:
             return []
+        if not query.strip():
+            return [dict(event, score=0.0) for event in events[:limit]]
         terms = set(words(query)) - STOP_WORDS
         scored = [dict(event, score=float(rank_score(terms, event)))
                   for event in events]
@@ -398,12 +436,20 @@ def build_agent(user_db=None, db=None, *, verify=True, interpreter=None, now=Non
     return agent, ranker_name
 
 
+def _readable_local_datetime(value):
+    hour = value.hour % 12 or 12
+    meridiem = "AM" if value.hour < 12 else "PM"
+    zone = value.strftime("%Z")
+    return (f"{value.strftime('%B')} {value.day}, {value.year} at "
+            f"{hour}:{value.minute:02d} {meridiem}"
+            + (f" {zone}" if zone else ""))
+
+
 def local_time_range(starts_at, ends_at):
     try:
         start = datetime.fromisoformat(starts_at).astimezone(NY)
         end = datetime.fromisoformat(ends_at).astimezone(NY)
-        return (start.strftime("%Y-%m-%d %H:%M %Z"),
-                end.strftime("%Y-%m-%d %H:%M %Z"))
+        return _readable_local_datetime(start), _readable_local_datetime(end)
     except (TypeError, ValueError):
         return "time unavailable", "time unavailable"
 
@@ -450,6 +496,9 @@ def main():
     parser.add_argument("--no-verify", action="store_true",
                         help="skip live publisher verification (fixture catalogs only)")
     parser.add_argument("--interpreter", choices=["rule", "gemini"], default=None)
+    parser.add_argument(
+        "--simulate-provider-outage", choices=["travel", "weather", "both"],
+        help="explicit offline demo mode: make selected provider checks fail")
     args = parser.parse_args()
 
     if args.interpreter == "rule":
@@ -457,23 +506,50 @@ def main():
         interpreter = RuleInterpreter(None)
     elif args.interpreter == "gemini":
         from interpreter import GeminiInterpreter
-        interpreter = GeminiInterpreter()
+        try:
+            interpreter = GeminiInterpreter()
+        except ValueError as error:
+            parser.error(str(error))
     else:
         interpreter = None
+    startup_started = time.monotonic()
+    catalog_migration = "missing"
+    if args.db.exists():
+        try:
+            with sqlite3.connect(args.db, timeout=0.5) as catalog_db:
+                catalog_db.row_factory = sqlite3.Row
+                prepare_database(catalog_db)
+            catalog_migration = "ok"
+        except sqlite3.Error as error:
+            catalog_migration = f"deferred: {error}"
     agent, ranker_name = build_agent(
         args.user_db, args.db, verify=not args.no_verify,
         interpreter=interpreter)
+    if args.simulate_provider_outage in {"travel", "both"}:
+        def failed_travel(*_args, **_kwargs):
+            from tools import ProviderError
+            raise ProviderError("service_failure")
+        agent.travel_time = failed_travel
+    if args.simulate_provider_outage in {"weather", "both"}:
+        def failed_weather(*_args, **_kwargs):
+            from tools import ProviderError
+            raise ProviderError("service_failure")
+        agent.weather_forecast = failed_weather
+    startup_ms = round((time.monotonic() - startup_started) * 1000, 1)
     store = agent.store
     calendar = agent.calendar_tools
     sessions = {}
     import interpreter as interp_mod
     status = {
         "catalog": str(args.db) + (" (missing!)" if not args.db.exists() else ""),
+        "catalog_migration": catalog_migration,
         "ranker": ranker_name,
         "interpreter": "gemini" if isinstance(
             agent.interpreter, interp_mod.GeminiInterpreter) else "rule fallback",
         "verify": not args.no_verify,
         "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
+        "provider_outage_demo": args.simulate_provider_outage or None,
+        "startup_ms": startup_ms,
     }
 
     def new_session():
@@ -530,6 +606,8 @@ def main():
                 return self._send(200, store.get_preferences())
             if path == "/api/calendar":
                 return self._send(200, {"entries": local_entries(store)})
+            if path == "/api/freshness":
+                return self._send(200, catalog_freshness(args.db))
             if path == "/api/calendar/preview":
                 preview_id = str(query.get("preview_id") or "")
                 pending = record["agent"].pending_preview or {}

@@ -17,7 +17,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from event_retrieval import DB_PATH as EVENT_DB_PATH, EventFilters, NoRoute, ProviderError, phrase, search_events
+from event_retrieval import (
+    BROWSE_ALL_QUERY, DB_PATH as EVENT_DB_PATH, EventFilters, NoRoute,
+    ProviderError, phrase, search_events)
 from scrape_events import live_source_verifier
 import calendar_approval
 from user_db import UserStore
@@ -124,8 +126,9 @@ class EventSearchTools:
                     if method == "car" and departure < utc_now():
                         raise ValueError("car departure_time must be in the future")
                 travel_time = event_travel_time(origin, method, departure_time)
+        ranking_query = "" if query.strip().casefold() == BROWSE_ALL_QUERY else query
         return asdict(search_events(
-            query, EventFilters(**options), limit=min(limit, 8),
+            ranking_query, EventFilters(**options), limit=min(limit, 8),
             user_store=self.store, db_path=self.db_path, ranker=self.ranker,
             travel_time=travel_time,
             precipitation_probability=event_precipitation_probability(),
@@ -209,7 +212,14 @@ def request_json(url, *, headers=None, body=None):
             except (ValueError, TypeError, AttributeError):
                 pass
         raise ProviderError({429: "rate_limit_or_quota", 401: "access_denied", 403: "access_denied"}.get(error.code, "service_failure")) from None
-    except (URLError, TimeoutError, ValueError):
+    except TimeoutError:
+        raise ProviderError("timeout") from None
+    except URLError as error:
+        reason = getattr(error, "reason", None)
+        if isinstance(reason, TimeoutError) or "timed out" in str(reason).casefold():
+            raise ProviderError("timeout") from None
+        raise ProviderError("service_failure") from None
+    except ValueError:
         raise ProviderError("service_failure") from None
     if isinstance(payload, dict) and "error" in payload:
         details = payload["error"]

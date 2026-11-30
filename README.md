@@ -32,11 +32,12 @@ Setup, API contracts, refresh instructions and evaluation guidance are in [the P
 
 The review bundle includes a dated public event catalog and a standalone Gemini metadata pilot. See the handoff for optional Gemini enrichment during the daily refresh, model setup, and the routing rules for event locations.
 
-## Stage 1 + Part 2 agent demo
+## Stage 1 + Parts 2–3 agent demo
 
 The demo now includes the working event-search conversation plus persistent
 preferences, explicit like/dismiss feedback, a local calendar, conversational
-calendar proposals, and trusted browser confirmation. It remains a local,
+calendar proposals, trusted browser confirmation, standalone travel/weather
+follow-ups, bounded diagnostics, and source-refresh freshness. It remains a local,
 single-user demo: the server-issued session ID and CSRF token are bearer demo
 credentials, not production authentication or multi-user authorization.
 
@@ -139,54 +140,179 @@ violate the rule against inventing locations. Event-linked entries use the
 selected occurrence's ID and verified publisher source URL; missing end times
 must be supplied explicitly by the user before a preview is created.
 
-### Manual Part 2 walkthrough
+### Standalone travel and weather routing
 
-1. In chat send `Remember that I prefer Brooklyn.`, `My usual starting point
-   is Atlantic Terminal.`, and `I usually take public transit.` Confirm the
-   values in the preferences panel.
-2. Search `volunteer opportunities`. Then search with a temporary constraint
-   such as `volunteer opportunities in Queens`; verify the current borough is
-   used for that search while the saved Brooklyn preference remains in the
-   preferences panel.
-3. In a result with occurrence rows, choose a row and use its `Add to
-   calendar` control, or chat `Add the Saturday shift to my calendar.` You can
-   also refer to a title fragment, day/time, or displayed-list position. If
-   several shifts match, reply with one of those details. If the end time is
-   missing, supply one such as `5 pm`.
-4. Review the exact preview in the Calendar preview panel, including the
-   before/after values and any conflict warning. Select Confirm. Verify that
-   the calendar list refreshes. Repeat once and select Cancel to verify that
-   cancellation leaves the calendar unchanged.
-5. Chat `Move that calendar entry to 3 p.m.` or `Remove the cleanup from my
-   calendar.` (use the title, day/time, or list position shown in your list),
-   review the new exact
-   preview, and Confirm or Cancel. Try `Block tomorrow from 2 to 4 p.m.` for
-   a manual busy period.
-6. Restart the server and reload the page. Confirm that preferences, feedback,
-   and committed calendar entries persist while chat session state does not.
+Travel/weather questions are validated as their own conversational action rather
+than exposed as arbitrary model tools. Examples include `How long would it take
+to get there?`, `Can I bike to the second event?`, `What will the weather be
+like for that shift?`, and `How long from Atlantic Terminal to this meeting?`.
+References are resolved only against occurrences currently displayed in the
+session. Once an exact row is chosen, a follow-up such as `weather there` can
+reuse it until the result mapping changes. A generic reference with several
+matching shifts and no selected row asks for a title, day/time, or displayed-list
+position instead of silently choosing a representative shift.
+
+The answer path distinguishes:
+
+- saved origin/mode defaults and current-turn/pending-clarification overrides;
+  temporary overrides do not overwrite preferences or become hidden defaults;
+- depart-now estimates, explicit requested departure times, and
+  time-independent walk/bike estimates (the tool does not perform arrive-by
+  calculations or return turn-by-turn directions/schedules);
+- confirmed no-route results, unavailable locations, missing API credentials,
+  provider errors, timeouts, and forecasts outside the supported window;
+- online events (travel unnecessary) and hybrid events (attendance is clarified
+  when relevant);
+- forecast-hour values from whole-event weather; an event will not be described
+  as cancelled because of a forecast.
+
+Independent travel and weather calls run concurrently and retain partial
+success. Standalone answers do not mutate search filters, preferences,
+feedback, or calendar entries. To make travel/weather a hard search
+requirement, explicitly ask for a refined search such as `find outdoor
+volunteer events within 30 minutes by bike`.
+
+### Catalog refresh and freshness
+
+Refresh is separate from interactive requests and writes the same catalog in
+place, preserving event IDs and saved references:
+
+```bash
+.venv/bin/python code/scrape_events.py --db data/events.sqlite --gemini-max-requests 0
+```
+
+`--gemini-max-requests 0` disables new Gemini enrichment; a positive integer is
+an explicit bounded cap. The scraper creates a lock beside the database
+(`events.sqlite.refresh.lock`) so overlapping writer runs exit nonzero rather
+than interleaving. Interactive SQLite readers can continue reading committed
+catalog rows while a refresh transaction is in progress.
+
+Per-source status is stored in `source_refresh_status`: source, run ID, attempt
+time, success/failure, count, last successful time/run, and a sanitized failure
+summary. A successful run with zero listings counts as success; a failed source
+preserves its previous success time while other sources may still update. Server
+startup migrates an existing catalog schema without fetching listings; run a real
+catalog refresh to populate exact per-source success timestamps. Use
+the developer panel's Source freshness section or `/api/freshness` to see the
+latest run, partial-failure marker, sources stale for more than 24 hours, and
+sources that have never succeeded. This freshness is distinct from live search
+verification: refresh discovers listings, while live verification checks known
+shortlisted occurrences. Most publisher calendars are reloaded once per search;
+New York Cares verification uses the project's targeted session payload instead
+of paging through the hundreds of projects in its full search feed.
+
+A prepared but inactive daily cron example is in
+`deploy/daily-refresh.cron.example`. Replace the absolute paths before use. It
+uses `CRON_TZ=America/New_York` where supported; on cron implementations without
+`CRON_TZ`, the host/cron timezone must be New York time or the job will follow
+the host timezone/daylight-saving rules instead. Do not install it for the
+course demo unless intentionally running a real refresh.
+
+### Manual demonstration walkthrough
+
+Prerequisite for successful travel/weather answers: set `GOOGLE_MAPS_API_KEY`
+before starting the server. Without it, those checks are deliberately reported
+as unavailable rather than fabricated.
+
+1. Start the app with the real catalog:
+   `.venv/bin/python code/server.py` and open `http://localhost:8000`.
+2. Save preferences in chat: `Remember that I prefer Brooklyn.`, `My usual
+   starting point is Atlantic Terminal.`, and `I usually take public transit.`
+   Confirm them in the preferences panel.
+3. Search `volunteer opportunities` or another civic/community topic.
+4. Refine one constraint while preserving the rest, for example `only Queens`
+   or `this weekend`, then inspect the developer trace's applied filters.
+5. Select an occurrence by title fragment, day/time, or displayed position.
+   If multiple shifts match, answer the clarification with the intended shift.
+6. Ask `How long would it take to get there?`, then `Can I bike there instead?`
+   and `What will the weather be like for that shift?` Verify temporary origin
+   or mode changes do not alter saved preferences. For a combined ask, verify
+   one successful result is still shown if the other provider check fails.
+7. Ask to add that exact occurrence to the calendar, supply a missing end time
+   if asked, inspect the preview, and use only the trusted Confirm control.
+   Typing yes in chat is not authorization. Repeat once and Cancel to verify no
+   write occurs.
+8. Restart the server and reload. Preferences, feedback, and committed local
+   calendar entries should persist; chat result/session references do not.
+9. Demonstrate one recoverable failure offline by restarting with an explicit
+   opt-in flag such as
+   `.venv/bin/python code/server.py --simulate-provider-outage weather`.
+   Ask for event weather and verify the response explains the outage without
+   losing search state or exposing provider details. Remove the flag for normal
+   operation; the app never silently substitutes mock weather in normal mode.
+10. Open the Source freshness panel and identify each source's last success,
+    stale-over-24h state, and whether the latest recorded run partially failed.
+
+### Optional live checks
+
+Do not run these during ordinary offline verification; they make network or
+paid provider calls.
+
+Prerequisite for `--live`: a Google Cloud key with Routes API, Geocoding API,
+and Weather API enabled. Expected calls are one Routes duration request, one
+Geocoding lookup, and one short hourly Weather lookup; publisher verification in
+the test fixture is simulated.
+
+```bash
+# Live provider smoke check; no model training or scraping job.
+GOOGLE_MAPS_API_KEY=... .venv/bin/python code/check_integration.py --live
+
+# Check locally downloaded ONNX runtime/model files only.
+.venv/bin/python code/check_integration.py --models models/encoder models/reranker
+
+# One bounded live catalog refresh, explicitly disabling Gemini enrichment.
+.venv/bin/python code/scrape_events.py --db data/events.sqlite --gemini-max-requests 0
+```
+
+An implementation failure is reproducible with the temporary-database unit or
+integration tests and appears in the developer trace as validation/tool/timeout
+details. Expired catalog data instead shows stale freshness or publisher
+verification failures while the same conversational workflow succeeds against a
+fixture. Provider configuration problems are indicated by `missing_key`,
+quota/access-denial statuses, or the `/api/health` `maps_key` value; they do not
+mean search or calendar persistence is broken.
 
 ### Verification and current limits
 
-The offline suite uses temporary catalogs/user stores, deterministic
-interpreters, and mocked provider behavior. It covers preference persistence
-and overrides, soft versus hard boroughs, feedback deduplication, exact
-occurrence IDs, ambiguity and missing-end-time clarification, preview-only
-safety, chat non-approval, exact commits, cancellation, stale/reused/expired/
-mismatched/cross-user approvals, self-conflict exclusion, back-to-back
-intervals, publisher-instruction inertness, CSRF/session binding, and Part 1
-search regressions.
+Latest offline verification in this workspace:
+
+```text
+python -m unittest discover -s code    # 97 tests, OK
+python code/check_integration.py       # PASS
+```
+
+The suite uses temporary catalogs/user stores, deterministic interpreters, and
+mocked provider/publisher boundaries. It covers preference persistence and
+overrides, soft versus hard boroughs, feedback deduplication, exact occurrence
+IDs, search clarification/refinement, strict-filter relaxation consent,
+standalone travel/weather references and partial provider failures,
+missing-key preflight, search/standalone origin separation, ambiguous/stale references, publisher-instruction
+inertness, preview-only safety, chat non-approval, exact commits, cancellation,
+stale/reused/expired/mismatched/cross-user approvals, self-conflict exclusion,
+back-to-back intervals, CSRF/session binding, source freshness, empty-source
+success, partial refresh failure preservation, refresh locking, concurrent
+SQLite reads during refresh, and Part 1 search regressions.
+
+Backend integration tests exercise the real `Agent`, SQLite stores, retrieval,
+calendar approval machinery, refresh bookkeeping, and response serialization.
+They do not exercise a real browser's rendering or network timing; the stdlib
+server and its controls were inspected through the existing integration/manual
+path. Live Gemini, Google Maps/Routes/Weather, publisher reachability, ONNX
+quality, and any real refresh must be verified with the optional commands above
+by a user who chooses to incur those calls.
 
 Known limits: the rule fallback understands only the documented simple
-phrasing; the local bearer session is not production authentication; flexible
-boroughs can influence ranking context but do not guarantee borough ordering;
-manual entry editing is intentionally small (title/location/date/start/end);
-and no Google Calendar integration, travel/weather conversation, deployment,
-or daily scheduling is included.
+phrasing; Gemini wording varies and is validated rather than trusted; the local
+bearer session is not production authentication; flexible boroughs influence
+ranking context but do not guarantee ordering; manual entry editing is small
+(title/location/date/start/end); travel estimates are duration-only and not
+arrive-by or directions; weather is only the returned forecast-hour interval;
+refresh scheduling is prepared but inactive; and no Google Calendar integration
+or production deployment is included.
 
-### Remaining for Part 3
+### Remaining beyond Part 3
 
 Candidate follow-on work is production-quality authentication if multi-user
 use is needed, Google Calendar or other external-calendar integration,
-standalone travel/weather conversations, broader preference-aware ranking
-evaluation, deployment and refresh scheduling/monitoring, and richer calendar
-editing/recurrence support.
+broader preference-aware ranking evaluation, production deployment and
+refresh monitoring, and richer calendar editing/recurrence support.

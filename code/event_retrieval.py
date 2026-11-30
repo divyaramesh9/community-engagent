@@ -15,6 +15,7 @@ from math import isfinite
 from pathlib import Path
 import re
 import sqlite3
+import time as time_module
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -26,12 +27,13 @@ _source_dir = Path(__file__).resolve().parent
 DB_PATH = (_source_dir.parent if _source_dir.name == "code" else _source_dir) / "data" / "events.sqlite"
 NY = ZoneInfo("America/New_York")
 STOP_WORDS = set("a an and about at by for i in is me of on or the to want with".split())
+BROWSE_ALL_QUERY = "civic and community events"
 
 
 class ProviderError(RuntimeError):
     """Safe error category. Never retain a request URL or response body."""
     def __init__(self, code):
-        self.code = code if code in {"missing_key", "rate_limit_or_quota", "access_denied"} else "service_failure"
+        self.code = code if code in {"missing_key", "rate_limit_or_quota", "access_denied", "timeout"} else "service_failure"
         super().__init__(self.code)
 
 
@@ -64,6 +66,8 @@ class SearchResult:
     provider_errors: list[dict] = field(default_factory=list)
     no_route_count: int = 0
     provider_skipped_counts: dict[str, int] = field(default_factory=dict)
+    provider_elapsed_ms: dict[str, float] = field(default_factory=dict)
+    publisher_verification_ms: float = 0.0
 
 
 def words(value):
@@ -289,6 +293,8 @@ def search_events(
     no_routes = 0
     blocked = set()
     skipped = Counter()
+    provider_elapsed = Counter()
+    publisher_verification_ms = 0.0
 
     def provider_check(operation, callback, event):
         if callback is None:
@@ -296,15 +302,18 @@ def search_events(
         if "all" in blocked or operation in blocked:
             skipped[operation] += 1
             return None
+        started = time_module.monotonic()
         try:
             return callback(event)
         except ProviderError as error:
             failures[operation, error.code] += 1
             if error.code == "missing_key":
                 blocked.add("all")
-            elif error.code in {"access_denied", "rate_limit_or_quota"}:
+            elif error.code in {"access_denied", "rate_limit_or_quota", "timeout"}:
                 blocked.add(operation)
             return None
+        finally:
+            provider_elapsed[operation] += (time_module.monotonic() - started) * 1000
     candidates = []
     unknown_setting = []
     busy_intervals = []
@@ -424,7 +433,7 @@ def search_events(
                 unknown["setting"] = count
 
         def check_shift(event):
-            nonlocal no_routes
+            nonlocal no_routes, publisher_verification_ms
             event = dict(event)
             if verify_source is not None:
                 refs = db.execute(
@@ -432,7 +441,9 @@ def search_events(
                     "FROM event_sources WHERE event_id = ?", (event["event_id"],)
                 ).fetchall()
                 published = dict(event, **published_locations.get(event["event_id"], {}))
+                verify_started = time_module.monotonic()
                 event["source_urls"] = verify_source(published, refs)
+                publisher_verification_ms += (time_module.monotonic() - verify_started) * 1000
                 if not event["source_urls"]:
                     unknown["source_status"] += 1
                     return None
@@ -532,4 +543,8 @@ def search_events(
 
     diagnostics = [dict(provider="google", operation=op, code=code, affected_shifts=n)
                    for (op, code), n in sorted(failures.items())]
-    return SearchResult(results, dict(unknown), len(candidates), diagnostics, no_routes, dict(skipped))
+    return SearchResult(
+        results, dict(unknown), len(candidates), diagnostics, no_routes, dict(skipped),
+        {key: round(value, 1) for key, value in sorted(provider_elapsed.items())},
+        round(publisher_verification_ms, 1),
+    )

@@ -177,6 +177,15 @@ class TestPersistentPreferences(Part2Case):
         self.assertEqual(self.stub.calls[-1]["query"], "volunteer opportunities in Queens")
         self.assertEqual(self.store.get_preferences()["borough"], "Brooklyn")
 
+    def test_all_boroughs_request_suppresses_saved_soft_borough(self):
+        self.store.update_preferences({"borough": "Manhattan", "borough_enforcement": "prefer"})
+        query = "park cleanups across all boroughs next week"
+        agent = Agent(self.stub, self.store, Scripted([
+            {"action": "search", "query": query},
+        ]), calendar_tools=self.calendar, now=lambda: FIXED)
+        agent.handle(agent.new_session(), query)
+        self.assertEqual(self.stub.calls[-1]["query"], query)
+
     def test_current_request_overrides_saved_default_without_overwriting(self):
         self.store.update_preferences({
             "borough": "Queens", "borough_enforcement": "only",
@@ -496,6 +505,7 @@ class TestTrustedServerBoundary(unittest.TestCase):
             catalog = root / "events.sqlite"
             with sqlite3.connect(catalog) as db:
                 scrape_events.prepare_database(db)
+                db.execute("DROP TABLE source_refresh_status")
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
@@ -525,6 +535,10 @@ class TestTrustedServerBoundary(unittest.TestCase):
                 else:
                     self.fail("server did not become ready")
 
+                with sqlite3.connect(catalog) as db:
+                    self.assertIsNotNone(db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='source_refresh_status'").fetchone())
                 status, first = self.request(port, "/api/session", {})
                 self.assertEqual(status, 200)
                 sid, csrf = first["session_id"], first["csrf_token"]

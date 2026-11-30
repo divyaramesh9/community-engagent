@@ -10,16 +10,21 @@ tokens, or database access. Calendar proposals stop at backend previews; only
 the trusted UI confirmation path can commit them.
 """
 
+import concurrent.futures
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from difflib import SequenceMatcher
 import json
+import os
 import re
+import sqlite3
+import time as time_module
 import uuid
 from math import isfinite
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from event_retrieval import NY, EventFilters
+from event_retrieval import BROWSE_ALL_QUERY, NY, EventFilters, ProviderError
+from tools import event_location, get_travel_time, get_weather_forecast
 
 FILTER_KEYS = {f for f in EventFilters.__dataclass_fields__}
 BOROUGHS = {
@@ -44,7 +49,7 @@ GENERIC_TARGET_WORDS = {
 REFERENCE_TARGET_WORDS = GENERIC_TARGET_WORDS | {
     "at", "for", "with", "by", "and", "or", "please", "use", "choose",
     "exact", "option", "options", "result", "results", "one", "ones",
-    "occurrence", "occurrences", "like", "liked", "love", "loved",
+    "occurrence", "occurrences", "there", "like", "liked", "love", "loved",
     "dismiss", "hide", "feedback", "mean", "showing", "displayed",
 }
 DAY_NAMES = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
@@ -92,23 +97,42 @@ def _position_reference(text):
     lower = " ".join(text.casefold().replace(".", "").split())
     for word, position in ORDINAL_POSITIONS.items():
         if (re.fullmatch(rf"(?:the\s+)?{word}(?:\s+one)?!?", lower)
-                or re.search(rf"\b{word}\s+(?:event|shift|(?:calendar\s+)?entry|option|result|one|listed|shown)\b", lower)
+                or re.search(rf"\b{word}\s+(?:event|shift|(?:calendar\s+)?entry|option|result|one|row|occurrence|listed|shown)\b", lower)
                 or re.search(rf"\b{word}(?:\s+one)?\s+(?:in|from)\s+the\s+(?:list|results)\b", lower)):
             return position
     suffixed = (re.search(
-        r"\b(\d{1,2})(?:st|nd|rd|th)\s+(?:event|shift|(?:calendar\s+)?entry|option|result|one|listed|shown)\b", lower)
+        r"\b(\d{1,2})(?:st|nd|rd|th)\s+(?:event|shift|(?:calendar\s+)?entry|option|result|one|row|occurrence|listed|shown)\b", lower)
         or re.search(
             r"\b(\d{1,2})(?:st|nd|rd|th)(?:\s+one)?\s+(?:in|from)\s+the\s+(?:list|results)\b", lower))
     bare_suffixed = re.fullmatch(r"(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)(?:\s+one)?!?", lower)
     if suffixed or bare_suffixed:
         return int((suffixed or bare_suffixed).group(1))
-    cardinal = re.search(r"\b(?:event|shift|(?:calendar\s+)?entry|option|result)\s+(?!#\s*)(\d{1,2})\b", lower)
+    cardinal = re.search(r"\b(?:event|shift|(?:calendar\s+)?entry|option|result|row|occurrence)\s+(?!#\s*)(\d{1,2})\b", lower)
     if cardinal:
         return int(cardinal.group(1))
     bare = re.fullmatch(r"(?:the\s+)?(\d{1,2})(?:\s+one)?!?", lower)
     if bare:
         return int(bare.group(1))
     return None
+
+
+def _event_position_reference(text):
+    """Return a displayed event-card position for explicitly event/card ordinals.
+
+    This is deliberately separate from shift/row ordinals: "second event" must
+    not silently become the second occurrence row inside the first recurring
+    event card.
+    """
+    lower = " ".join(text.casefold().replace(".", "").split())
+    for word, position in ORDINAL_POSITIONS.items():
+        if re.search(rf"\b{word}\s+(?:event|result|listing|card)\b", lower):
+            return position
+    suffixed = re.search(
+        r"\b(\d{1,2})(?:st|nd|rd|th)\s+(?:event|result|listing|card)\b", lower)
+    if suffixed:
+        return int(suffixed.group(1))
+    cardinal = re.search(r"\b(?:event|result|listing|card)\s+(?!#\s*)(\d{1,2})\b", lower)
+    return int(cardinal.group(1)) if cardinal else None
 
 
 def _explicit_number(text, patterns):
@@ -164,6 +188,15 @@ def _position_resolution(candidates, lower):
     position = _position_reference(lower)
     if position is None:
         return None
+    # During an ambiguity answer the candidate pool is narrowed, but the user
+    # still means the row number visible in the original results. Prefer the
+    # stable display metadata over the narrowed pool's list position.
+    indexed = [item for item in candidates
+               if item.get("display_occurrence_index") == position]
+    if len(indexed) == 1:
+        return indexed[0], indexed
+    if any(item.get("display_occurrence_index") is not None for item in candidates):
+        return None, []
     if 1 <= position <= len(candidates):
         return candidates[position - 1], [candidates[position - 1]]
     return None, []
@@ -197,12 +230,101 @@ def _filter_reference_times(candidates, lower, *, weekday, day, start_time):
     return filtered, generic
 
 
+def _plain_lower(text):
+    return " ".join((text or "").casefold().split())
+
+
+def _explicit_citywide_request(text):
+    """True when the user explicitly removes borough narrowing."""
+    lower = _plain_lower(text)
+    pattern = re.compile(
+        r"\b(?:(?:all|across|throughout)(?:\s+all)?(?:\s+the)?(?:\s+five)?\s+boroughs|"
+        r"citywide|anywhere\s+in\s+(?:nyc|new york(?:\s+city)?)|"
+        r"all\s+over\s+(?:nyc|new york(?:\s+city)?))\b")
+    for match in pattern.finditer(lower):
+        prefix = lower[:match.start()]
+        if not re.search(r"\b(?:not|except|excluding|rather than|instead of)(?:\s+in)?\s*$", prefix):
+            return True
+    return False
+
+
+def _mentions_borough(text):
+    lower = _plain_lower(text)
+    return any(re.search(rf"\b{re.escape(name)}\b", lower) for name in BOROUGHS)
+
+
+def _explicit_borough_requirements(text):
+    """Extract boroughs constrained by explicit in/within wording.
+
+    This deterministic guard is intentionally narrower than the interpreter:
+    preference wording such as "prefer Brooklyn" remains soft, while a direct
+    "events in the Bronx" constraint must never be dropped by the model.
+    """
+    lower = _plain_lower(text)
+    if _explicit_citywide_request(lower):
+        return []
+    found = []
+    for key, borough in BOROUGHS.items():
+        for match in re.finditer(
+                rf"\b(?:in|within)\s+{re.escape(key)}\b", lower):
+            prefix = lower[:match.start()]
+            if re.search(r"\b(?:prefer|preferring|ideally|if possible)\b[^.!?;]*$", prefix):
+                continue
+            if re.search(r"\b(?:not|except)\s*$", prefix):
+                continue
+            if borough not in found:
+                found.append(borough)
+    return found
+
+
+_BROWSE_TOPIC_WORDS = re.compile(
+    r"\b(?:clean|volunteer|park|meetings?|board|hearing|town hall|workshop|"
+    r"tutor|pantry|food|garden|plant|protest|rally|civic|orient|train|"
+    r"senior|mutual aid|library|river|trail|beach|steward|voter|registration|"
+    r"campaign(?:ing)?)\b")
+
+
+def _generic_browse_request(text):
+    """True for broad requests such as "events in the Bronx next week".
+
+    Filter and question words are removed; if only generic browse nouns remain,
+    the catalog's civic/community scope itself is the topic. Specific wording
+    such as "voter registration events" is topical and returns False.
+    """
+    lower = _plain_lower(text)
+    if not re.search(r"\b(?:events?|opportunit(?:y|ies)|activities|things to do)\b", lower):
+        return False
+    if _BROWSE_TOPIC_WORDS.search(lower):
+        return False
+    remainder = lower
+    removals = (
+        r"\b(?:please\s+)?(?:show me|show|find|look for|search for|list|see)\b",
+        r"\b(?:what|what's|whats|are|is|there|happening|available|going on)\b",
+        r"\b(?:any|all|some)\b",
+        r"\b(?:events?|opportunit(?:y|ies)|activities|things to do)\b",
+        r"\b(?:in|within)\s+(?:the\s+)?(?:bronx|brooklyn|manhattan|queens|staten island)\b",
+        r"\b(?:(?:all|across|throughout)(?:\s+all)?(?:\s+the)?(?:\s+five)?\s+boroughs|citywide)\b",
+        r"\b(?:next|this)\s+(?:week|month|weekend)\b",
+        r"\b(?:today|tomorrow|tonight|morning|afternoon|evening)\b",
+        r"\b(?:indoors?|outdoors?|online|virtual|remote|in person|only)\b",
+        r"\b(?:on\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+    )
+    for pattern in removals:
+        remainder = re.sub(pattern, " ", remainder)
+    remainder = re.sub(r"[^a-z0-9]+", " ", remainder)
+    return not remainder.strip()
+
+
 class InterpretationError(ValueError):
     """The model output failed structural or semantic validation."""
 
 
 class InterpreterUnavailable(RuntimeError):
     """The configured interpreter could not produce a response."""
+
+
+class ToolTimeout(RuntimeError):
+    """A bounded backend/tool wait elapsed before a result was available."""
 
 
 @dataclass
@@ -213,14 +335,17 @@ class Session:
     filters: dict = field(default_factory=dict)  # JSON-friendly hard filters
     travel: dict = field(default_factory=dict)   # {"origin": str, "method": str}
     soft_preferences: list = field(default_factory=list)
+    citywide: bool = False  # explicit current-search scope; suppresses saved soft borough bias
     disabled_defaults: set = field(default_factory=set)  # session-only removals overriding saved defaults
     pending_clarification: dict | None = None
     pending_relaxation: dict | None = None
     last_event_ids: list = field(default_factory=list)
     last_occurrences: list = field(default_factory=list)  # flattened public shift data
+    selected_occurrence_id: int | None = None  # exact row most recently chosen in conversation/UI
     pending_calendar: dict | None = None   # unresolved proposal state; no private details in snapshot
     pending_preview: dict | None = None    # preview_id/action only; never an approval token
     pending_preference: dict | None = None # ambiguous persistent update awaiting prefer/only clarification
+    pending_travel_weather: dict | None = None  # unresolved standalone lookup; no provider payloads
     history: list = field(default_factory=list)  # [{"user":..., "assistant":...}]
 
     def snapshot(self):
@@ -230,12 +355,15 @@ class Session:
             "filters": self.filters,
             "travel": self.travel,
             "soft_preferences": self.soft_preferences,
+            "citywide": self.citywide,
             "disabled_defaults": sorted(self.disabled_defaults),
             "pending_clarification": self.pending_clarification,
             "pending_relaxation": self.pending_relaxation,
             "last_event_count": len(self.last_event_ids),
             "pending_calendar_state": (
                 self.pending_calendar.get("state") if self.pending_calendar else None),
+            "pending_travel_weather_state": (
+                self.pending_travel_weather.get("state") if self.pending_travel_weather else None),
         }
 
 
@@ -457,6 +585,37 @@ def validate_feedback_request(raw):
     return out
 
 
+def validate_travel_weather_request(raw):
+    """Validate a standalone travel/weather question without mutating search state."""
+    _require(isinstance(raw, dict), "travel_weather must be an object")
+    allowed = {"travel", "weather", "target", "origin", "method",
+               "departure_time", "attendance", "event_id"}
+    _require(not (set(raw) - allowed), "travel_weather has unsupported fields")
+    for key in ("travel", "weather"):
+        if key in raw:
+            _require(type(raw[key]) is bool, f"travel_weather {key} must be a boolean")
+    out = {"travel": bool(raw.get("travel")), "weather": bool(raw.get("weather"))}
+    _require(out["travel"] or out["weather"],
+             "travel_weather requires travel and/or weather")
+    for key in ("target", "origin", "departure_time"):
+        if raw.get(key) is not None:
+            out[key] = _optional_str(raw[key], f"travel_weather {key}")
+    if raw.get("method") is not None:
+        method = normalize_transport(raw["method"])
+        _require(method is not None,
+                 "travel_weather method must be car, public transit, walk, or bike")
+        out["method"] = method
+    if raw.get("attendance") is not None:
+        _require(raw["attendance"] in {"in_person", "remote"},
+                 "travel_weather attendance must be in_person or remote")
+        out["attendance"] = raw["attendance"]
+    if raw.get("event_id") is not None:
+        out["event_id"] = _positive_id(raw["event_id"], "travel_weather event_id")
+    _reject_positional_id(out.get("event_id"), out.get("target"),
+                          _explicit_event_number, "travel_weather event_id")
+    return out
+
+
 def validate_interpretation(raw):
     """Validate and normalize the interpreter's structured output.
 
@@ -467,11 +626,12 @@ def validate_interpretation(raw):
     _require(isinstance(raw, dict), "interpretation must be an object")
     allowed = {"action", "reset", "query", "filter_updates", "remove_filters",
                "travel", "relaxation", "clarify", "message", "soft",
-               "preference_updates", "preference_clears", "calendar", "feedback"}
+               "preference_updates", "preference_clears", "calendar", "feedback",
+               "travel_weather"}
     _require(not (set(raw) - allowed), "interpretation has unsupported fields")
     action = raw.get("action")
-    _require(action in {"search", "clarify", "message", "preferences", "calendar", "feedback"},
-             "action must be search, clarify, message, preferences, calendar, or feedback")
+    _require(action in {"search", "clarify", "message", "preferences", "calendar", "feedback", "travel_weather"},
+             "action must be search, clarify, message, preferences, calendar, feedback, or travel_weather")
     out = {"action": action, "reset": bool(raw.get("reset", False)),
            "query": _optional_str(raw.get("query"), "query"),
            "clarify": _optional_str(raw.get("clarify"), "clarify"),
@@ -539,6 +699,10 @@ def validate_interpretation(raw):
                  "preferences action requires an update or clear")
     if action == "calendar":
         _require(out["calendar"], "calendar action requires a calendar request")
+    out["travel_weather"] = (validate_travel_weather_request(raw.get("travel_weather") or {})
+                             if raw.get("travel_weather") is not None else None)
+    if action == "travel_weather":
+        _require(out["travel_weather"], "travel_weather action requires a travel_weather request")
     out["feedback"] = validate_feedback_request(raw.get("feedback") or {}) if raw.get("feedback") is not None else None
     if action == "feedback":
         _require(out["feedback"], "feedback action requires feedback")
@@ -621,6 +785,7 @@ def _public_schedule(event):
     urls, registration = _safe_links(event)
     fields = {key: event.get(key) for key in (
         "event_id", "display_location", "resolved_attendance_mode", "setting",
+        "venue_name", "street_address", "location_text", "attendance_mode",
         "start_date", "start_time", "end_date", "end_time", "timezone",
         "travel_minutes", "precipitation_probability",
     )}
@@ -658,17 +823,30 @@ def flatten_occurrences(cards):
     """
     flattened = []
     shared = ("title", "organizer", "event_type", "borough", "display_location",
-              "resolved_attendance_mode", "setting", "start_date", "start_time",
+              "resolved_attendance_mode", "setting", "venue_name", "street_address",
+              "location_text", "attendance_mode", "start_date", "start_time",
               "end_date", "end_time", "timezone", "source_urls", "registration_url")
-    for card in cards:
-        for option in card.get("occurrences") or [{}]:
+    for card_index, card in enumerate(cards, start=1):
+        options = card.get("occurrences") or [{}]
+        for option in options:
             merged = {key: card.get(key) for key in shared}
             merged["event_id"] = card.get("event_id")
             for key, value in option.items():
                 if value is not None and key != "score":
                     merged[key] = value
+            merged["display_card_index"] = card_index
+            merged["display_occurrence_index"] = len(flattened) + 1
+            merged["display_card_occurrence_count"] = len(options)
             flattened.append(merged)
     return flattened
+
+
+def _readable_date(value):
+    try:
+        parsed = date.fromisoformat(str(value))
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{parsed.strftime('%B')} {parsed.day}, {parsed.year}"
 
 
 def _filters_text(filters):
@@ -676,11 +854,15 @@ def _filters_text(filters):
     if filters.get("boroughs"):
         parts.append("in " + " or ".join(filters["boroughs"]))
     if filters.get("date_from") and filters.get("date_to"):
-        parts.append(f"from {filters['date_from']} to {filters['date_to']}")
+        if filters["date_from"] == filters["date_to"]:
+            parts.append(f"on {_readable_date(filters['date_from'])}")
+        else:
+            parts.append(f"from {_readable_date(filters['date_from'])} "
+                         f"to {_readable_date(filters['date_to'])}")
     elif filters.get("date_from"):
-        parts.append(f"on or after {filters['date_from']}")
+        parts.append(f"on or after {_readable_date(filters['date_from'])}")
     elif filters.get("date_to"):
-        parts.append(f"on or before {filters['date_to']}")
+        parts.append(f"on or before {_readable_date(filters['date_to'])}")
     if filters.get("weekdays"):
         days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
                 "Saturday", "Sunday"]
@@ -709,9 +891,10 @@ def _filters_text(filters):
     return " ".join(parts)
 
 
-def _diagnostic_notes(result):
+def _diagnostic_notes(result, *, exclude=()):
     """User-facing explanations grounded in the returned diagnostics."""
     unknown = result.get("unverified_counts") or {}
+    excluded = set(exclude)
     explanations = {
         "setting": "some relevant listings don't say whether they're indoors or outdoors",
         "borough": "some listings don't publish a borough, so they couldn't be "
@@ -725,10 +908,11 @@ def _diagnostic_notes(result):
         "travel_time": "travel time couldn't be estimated for some options "
                        "(a missing venue, address, or provider error leaves it unknown)",
     }
-    notes = [text for key, text in explanations.items() if unknown.get(key)]
-    if result.get("no_route_count"):
+    notes = [text for key, text in explanations.items()
+             if unknown.get(key) and key not in excluded]
+    if result.get("no_route_count") and "travel_time" not in excluded:
         notes.append(f"no route was found for {result['no_route_count']} checked shift(s)")
-    if unknown.get("weather"):
+    if unknown.get("weather") and "weather" not in excluded:
         notes.append("the precipitation forecast couldn't be checked for some "
                      "events (it may be outside the 10-day hourly window)")
     for failure in result.get("provider_errors") or []:
@@ -756,6 +940,7 @@ def _relaxation_offer(filters, result):
             and unknown.get("setting")):
         return {
             "updates": {"include_unknown_setting": True},
+            "diagnostic": "setting",
             "question": "Some relevant listings don't specify whether they're "
                         "indoors or outdoors. Would you like me to include "
                         "them, labeled as unverified?",
@@ -763,6 +948,7 @@ def _relaxation_offer(filters, result):
     if filters.get("attendance_mode") and unknown.get("attendance_mode"):
         return {
             "updates": {"attendance_mode": None},
+            "diagnostic": "attendance_mode",
             "question": "Many listings don't specify how to attend. Removing "
                         "the attendance filter may also include events with a "
                         "different confirmed attendance mode. Broaden the "
@@ -771,6 +957,7 @@ def _relaxation_offer(filters, result):
     if filters.get("boroughs") and unknown.get("borough") and not events:
         return {
             "updates": {"boroughs": None},
+            "diagnostic": "borough",
             "question": "Some listings don't publish a borough, so the "
                         "borough requirement excluded them. Removing it would "
                         "also allow events in other boroughs. Remove the "
@@ -780,6 +967,7 @@ def _relaxation_offer(filters, result):
             and (unknown.get("travel_time") or result.get("no_route_count"))):
         return {
             "updates": {"max_travel_minutes": None},
+            "diagnostic": "travel_time",
             "question": "Travel time couldn't be verified for some options. "
                         "Remove the travel-time limit and keep everything "
                         "else?",
@@ -788,6 +976,7 @@ def _relaxation_offer(filters, result):
             and not events and unknown.get("weather")):
         return {
             "updates": {"max_precipitation_probability": None},
+            "diagnostic": "weather",
             "question": "The precipitation forecast couldn't be checked for "
                         "some events. Remove the weather requirement and keep "
                         "everything else?",
@@ -795,22 +984,82 @@ def _relaxation_offer(filters, result):
     return None
 
 
+def _redact_secret_text(text):
+    if not isinstance(text, str):
+        return text
+    text = re.sub(r"(?i)(api[_-]?key|key|token|secret)=([^\s&]+)", r"\1=[redacted]", text)
+    return re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[redacted-api-key]", text)
+
+
+def _redact_trace_data(value):
+    if isinstance(value, str):
+        return _redact_secret_text(value)
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            key_text = str(key).casefold()
+            if (any(marker in key_text for marker in ("token", "api_key", "apikey", "secret"))
+                    or key_text == "origin"):
+                redacted[key] = "[redacted]" if item is not None else item
+            else:
+                redacted[key] = _redact_trace_data(item)
+        return redacted
+    if isinstance(value, (list, tuple, set)):
+        return [_redact_trace_data(item) for item in value]
+    return value
+
+
+def _redacted_interpretation_value(key, value):
+    """Keep structure useful for debugging without private places/calendar text."""
+    if isinstance(value, set):
+        value = sorted(value)
+    if key in {"message", "clarify"} and isinstance(value, str):
+        # Model-authored user text can accidentally echo a precise origin or
+        # private calendar detail; the trace only needs that the field existed.
+        return "[redacted]"
+    if not isinstance(value, dict):
+        return _redact_trace_data(value)
+    value = dict(value)
+    if key in {"travel", "travel_weather"} and value.get("origin"):
+        value["origin"] = "[redacted]"
+    if key == "preference_updates" and value.get("origin"):
+        value["origin"] = "[redacted]"
+    if key == "calendar":
+        for field_name in ("target", "title", "location"):
+            if value.get(field_name):
+                value[field_name] = "[redacted]"
+        changes = value.get("changes")
+        if isinstance(changes, dict):
+            changes = dict(changes)
+            for field_name in ("title", "location"):
+                if changes.get(field_name):
+                    changes[field_name] = "[redacted]"
+            value["changes"] = changes
+    return _redact_trace_data(value)
+
+
 class Agent:
     """One bounded interpret → validate → search → format turn per message."""
 
     def __init__(self, search_tools, store, interpreter, *, calendar_tools=None,
-                 now=None, model_calls=MAX_MODEL_CALLS):
-        """search_tools exposes search_events(query, *, filters, limit, origin,
-        method). interpreter is a callable taking a context dict and returning
-        the raw interpretation object. calendar_tools may propose calendar
-        edits but is never exposed to the interpreter. now() returns the
-        current NYC-local datetime and is injectable for tests."""
+                 now=None, model_calls=MAX_MODEL_CALLS,
+                 travel_time=None, weather_forecast=None, tool_timeout=35):
+        """Wire the bounded backend tools used by one conversational turn.
+
+        Only search, calendar preview/conflict, get_travel_time, and
+        get_weather_forecast are agent-facing here. Calendar commits, database
+        access, private calendar reads, and approval tokens stay outside the
+        interpreter/tool boundary. Provider callables are injectable for tests.
+        """
         self.search_tools = search_tools
         self.store = store
         self.interpreter = interpreter
         self.calendar_tools = calendar_tools
         self.now = now or (lambda: datetime.now(NY))
         self.model_calls = max(1, model_calls)
+        self.travel_time = travel_time or get_travel_time
+        self.weather_forecast = weather_forecast or get_weather_forecast
+        self.tool_timeout = tool_timeout
 
     def new_session(self):
         return Session()
@@ -823,16 +1072,42 @@ class Agent:
             return self._reply("Tell me what kind of civic or "
                                "community activity you're looking for.",
                                needs_clarification=True)
-        trace = {"tool_calls": [], "model_calls": 0}
+        trace = {"tool_calls": [], "model_calls": 0,
+                 "request_id": uuid.uuid4().hex[:12]}
+        started = time_module.monotonic()
         try:
             response = self._dispatch(session, text, trace)
         except (InterpreterUnavailable, InterpretationError) as error:
             response = self._reply(str(error), trace=trace, error=True)
+        except sqlite3.Error:
+            response = self._reply(
+                "The local user database is temporarily locked or unavailable. "
+                "This turn did not complete; please try again in a moment. "
+                "No new calendar write was confirmed.",
+                trace=trace, error=True)
+        except Exception:
+            response = self._reply(
+                "That workflow hit an unexpected recoverable error. No calendar "
+                "write was confirmed and no provider result was fabricated; "
+                "please try again or rephrase.",
+                trace=trace, error=True)
+        trace["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
+        if response.get("needs_clarification"):
+            trace["termination"] = "clarification_required"
+        elif response.get("proposal"):
+            trace["termination"] = "approval_required"
+        elif response.get("error"):
+            trace["termination"] = "recoverable_error"
+        else:
+            trace["termination"] = "completed"
         session.history.append({"user": text, "assistant": response["message"]})
         del session.history[:-MAX_HISTORY * 2]
         return response
 
     def _dispatch(self, session, text, trace):
+        pending = self._answer_pending_travel_weather(session, text, trace)
+        if pending is not None:
+            return pending
         pending = self._answer_pending_preference(session, text, trace)
         if pending is not None:
             return pending
@@ -842,11 +1117,17 @@ class Agent:
         interp = self._interpret(session, text, trace)
 
         if interp["action"] == "preferences":
+            trace["workflow"] = "preferences"
             return self._handle_preferences(session, text, interp, trace)
         if interp["action"] == "calendar":
+            trace["workflow"] = "calendar"
             return self._handle_calendar(session, interp["calendar"], trace)
         if interp["action"] == "feedback":
+            trace["workflow"] = "feedback"
             return self._handle_feedback(session, interp["feedback"], trace)
+        if interp["action"] == "travel_weather":
+            return self._handle_travel_weather(
+                session, interp["travel_weather"], text, trace)
 
         if session.pending_relaxation and interp["relaxation"]:
             return self._handle_relaxation(session, interp, trace)
@@ -857,6 +1138,7 @@ class Agent:
         if interp["reset"]:
             session.filters, session.query, session.travel = {}, None, {}
             session.soft_preferences = []
+            session.citywide = False
             session.disabled_defaults = set()
         for name in interp["remove_filters"]:
             session.filters.pop(name, None)
@@ -874,6 +1156,11 @@ class Agent:
                     if not _soft_borough_from_texts([item])]
             session.soft_preferences.extend(
                 s for s in interp["soft"] if s not in session.soft_preferences)
+        if _explicit_citywide_request(text):
+            session.citywide = True
+            session.filters.pop("boroughs", None)
+        elif _mentions_borough(text):
+            session.citywide = False
 
         if interp["action"] == "clarify":
             session.pending_clarification = {"question": interp["clarify"]}
@@ -898,11 +1185,40 @@ class Agent:
             "user": text,
         }
 
+    @staticmethod
+    def _enforce_explicit_search_intent(session, text, interp):
+        """Backstop explicit browse/location intent dropped by the model.
+
+        The interpreter remains responsible for nuanced extraction. These
+        deterministic repairs only handle facts unambiguously present in the
+        user's words: a direct borough constraint, an explicit citywide scope,
+        or a generic request to browse civic/community events.
+        """
+        if interp["action"] not in {"search", "clarify"}:
+            return interp
+        if _explicit_citywide_request(text):
+            interp["filter_updates"].pop("boroughs", None)
+            interp["remove_filters"].add("boroughs")
+        else:
+            boroughs = _explicit_borough_requirements(text)
+            if boroughs:
+                interp["filter_updates"]["boroughs"] = tuple(boroughs)
+                interp["remove_filters"].discard("boroughs")
+        if _generic_browse_request(text):
+            interp["action"] = "search"
+            interp["query"] = BROWSE_ALL_QUERY
+            interp["clarify"] = None
+            # A broad answer to a pending topic question must preserve the
+            # constraints that prompted clarification; otherwise it is a new browse.
+            interp["reset"] = not bool(session.pending_clarification)
+        return interp
+
     def _interpret(self, session, text, trace):
         context = self._context(session, text)
         last_error = None
         for _ in range(self.model_calls):
             trace["model_calls"] += 1
+            model_started = time_module.monotonic()
             try:
                 raw = self.interpreter(context)
             except InterpretationError:
@@ -912,8 +1228,13 @@ class Agent:
                     "The language model is unavailable right now. "
                     "Please try again in a moment."
                 ) from error
+            finally:
+                trace["model_ms"] = round(
+                    trace.get("model_ms", 0.0)
+                    + (time_module.monotonic() - model_started) * 1000, 1)
             try:
                 interp = validate_interpretation(raw)
+                interp = self._enforce_explicit_search_intent(session, text, interp)
                 if (interp["action"] == "search"
                         and not self._effective_query(session, interp)):
                     raise InterpretationError(
@@ -922,14 +1243,22 @@ class Agent:
                         "query field")
             except InterpretationError as error:
                 last_error = error
+                safe_raw = raw
+                if isinstance(raw, dict):
+                    safe_raw = {
+                        key: _redacted_interpretation_value(key, value)
+                        for key, value in raw.items()}
                 trace.setdefault("validation_errors", []).append(
-                    {"error": str(error), "raw": raw})
+                    {"error": str(error), "raw": safe_raw})
                 context = dict(context, validation_error=str(error))
                 continue
-            trace["interpretation"] = {
-                k: sorted(v) if isinstance(v, set) else v
-                for k, v in interp.items()
-                if v not in (None, {}, [], set(), False)}
+            visible = {}
+            for key, value in interp.items():
+                if value in (None, {}, [], set(), False):
+                    continue
+                value = sorted(value) if isinstance(value, set) else value
+                visible[key] = _redacted_interpretation_value(key, value)
+            trace["interpretation"] = visible
             return interp
         raise InterpreterUnavailable(
             "I couldn't interpret that request in a way the search supports. "
@@ -939,6 +1268,8 @@ class Agent:
     def _preferences(self):
         try:
             return self.store.get_preferences()
+        except sqlite3.Error:
+            raise
         except Exception:
             return {}
 
@@ -955,6 +1286,40 @@ class Agent:
             return session.query
         _, _, interests = preference_defaults(self._preferences())
         return interests
+
+    def _run_tool(self, name, callback, trace):
+        """Run one synchronous backend tool with an explicit wait bound.
+
+        Python threads cannot be killed safely. On a timeout the response says
+        that the worker may finish internally; no result is consumed later and
+        no state is mutated. Provider helpers themselves also have network
+        timeouts, so this is a turn-level backstop rather than another retry.
+        """
+        call = {"name": name, "status": "ok"}
+        trace["tool_calls"].append(call)
+        started = time_module.monotonic()
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(callback)
+        try:
+            result = future.result(timeout=self.tool_timeout)
+        except concurrent.futures.TimeoutError as error:
+            call["status"] = "timeout"
+            call["detail"] = "timeout"
+            raise ToolTimeout(
+                f"The {name.replace('_', ' ')} did not finish within "
+                f"{self.tool_timeout:g} seconds. I stopped waiting; the "
+                "backend worker may finish internally, but no further action "
+                "will be taken with it."
+            ) from error
+        except Exception as error:
+            call["status"] = "error"
+            call["detail"] = ("invalid_request" if isinstance(error, ValueError)
+                              else "operation_failed")
+            raise
+        finally:
+            call["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
+            executor.shutdown(wait=False, cancel_futures=True)
+        return result
 
     # -- search ------------------------------------------------------------
 
@@ -979,8 +1344,15 @@ class Agent:
         soft_borough = current_soft or saved_soft
         query_mentions_borough = any(
             name in query.casefold() for name in BOROUGHS)
-        if (soft_borough and not filters.get("boroughs")
-                and not query_mentions_borough):
+        query_requests_citywide = bool(
+            re.search(
+                r"\b(?:all|across|throughout)(?: all)?(?: the)?(?: five)? boroughs\b",
+                query.casefold(),
+            )
+            or re.search(r"\bcitywide\b", query.casefold())
+        )
+        if (soft_borough and not filters.get("boroughs") and not session.citywide
+                and not query_mentions_borough and not query_requests_citywide):
             query = f"{query} in {soft_borough}" if query else ""
         return query, filters, travel
 
@@ -1019,36 +1391,49 @@ class Agent:
         session.pending_clarification = None
 
         applied = {"query": query, "filters": json.loads(json.dumps(filters)),
-                   "origin": travel.get("origin"), "method": travel.get("method"),
+                   "origin": "[redacted]" if travel.get("origin") else None,
+                   "origin_configured": bool(travel.get("origin")),
+                   "method": travel.get("method"),
                    "soft_preferences": list(session.soft_preferences)}
-        call = {"name": "search_events", "status": "ok"}
-        trace["tool_calls"].append(call)
+        trace["workflow"] = "search"
         try:
-            result = self.search_tools.search_events(
-                query, filters=dict(filters),
-                origin=travel.get("origin"), method=travel.get("method"),
-                limit=8,
+            result = self._run_tool(
+                "search_events",
+                lambda: self.search_tools.search_events(
+                    query, filters=dict(filters),
+                    origin=travel.get("origin"), method=travel.get("method"),
+                    limit=8,
+                ),
+                trace,
             )
+        except ToolTimeout as error:
+            return self._reply(str(error) + " Your filters are unchanged.",
+                               trace=trace, error=True, applied=applied)
         except ValueError as error:
-            call["status"] = "error"
-            call["detail"] = "invalid_request"
             return self._reply(
                 f"That search request was rejected ({error}). "
                 "Your filters are unchanged — try rephrasing.",
                 trace=trace, error=True, applied=applied)
+        except sqlite3.OperationalError as error:
+            detail = "temporarily locked" if "locked" in str(error).casefold() else "unavailable"
+            return self._reply(
+                f"The event catalog is {detail} right now. Your filters are "
+                "unchanged — please try again in a moment.",
+                trace=trace, error=True, applied=applied)
         except Exception:
-            call["status"] = "error"
-            call["detail"] = "search_unavailable"
             return self._reply(
                 "The event catalog could not be reached right now. "
                 "Your filters are unchanged — please try again.",
                 trace=trace, error=True, applied=applied)
 
         cards = [event_card(event) for event in result.get("events") or []]
+        previous_ids = list(session.last_event_ids)
         session.last_event_ids = [
             option["event_id"] for card in cards
             for option in (card["occurrences"] or [card])
         ]
+        if previous_ids != session.last_event_ids:
+            session.selected_occurrence_id = None
         session.last_occurrences = flatten_occurrences(cards)
         offer = _relaxation_offer(filters, result)
         message = self._result_message(query, filters, result, offer)
@@ -1063,9 +1448,587 @@ class Agent:
                 "provider_errors": result.get("provider_errors") or [],
                 "no_route_count": result.get("no_route_count") or 0,
                 "provider_skipped_counts": result.get("provider_skipped_counts") or {},
+                "provider_elapsed_ms": result.get("provider_elapsed_ms") or {},
+                "publisher_verification_ms": result.get("publisher_verification_ms") or 0,
             },
             relaxation={"question": offer["question"]} if offer else None,
         )
+
+
+    # -- standalone travel and weather --------------------------------------
+
+    def _handle_travel_weather(self, session, request, text, trace):
+        trace["workflow"] = "travel_weather"
+        if not session.last_occurrences:
+            return self._reply(
+                "Search first and choose a displayed occurrence; I need a "
+                "verified event, place, date, and time before checking travel "
+                "or weather.",
+                trace=trace, needs_clarification=True)
+        return self._prepare_travel_weather(session, dict(request), text, trace)
+
+    def _prepare_travel_weather(self, session, request, text, trace):
+        target = request.get("target") or text or "that"
+        occurrence, matches = self._resolve_occurrence(
+            session, {"target": target, "event_id": request.get("event_id")})
+        if occurrence is None:
+            if matches:
+                session.pending_travel_weather = {
+                    "state": "choose_occurrence", "request": request,
+                    "candidate_ids": [item["event_id"] for item in matches],
+                }
+                choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
+                return self._reply(
+                    "Which exact occurrence do you mean? Reply with its "
+                    "title, day, time, or position in the current list. "
+                    f"Options: {choices}",
+                    trace=trace, needs_clarification=True)
+            return self._reply(
+                "I couldn't match that reference to the current results. "
+                "If the results changed, use a currently visible title, "
+                "day/time, or list position.",
+                trace=trace, needs_clarification=True)
+
+        request["event_id"] = occurrence["event_id"]
+        session.selected_occurrence_id = occurrence["event_id"]
+        mode = occurrence.get("resolved_attendance_mode") or occurrence.get("attendance_mode")
+        if mode == "hybrid" and not request.get("attendance"):
+            session.pending_travel_weather = {
+                "state": "attendance", "event_id": occurrence["event_id"],
+                "request": request,
+            }
+            depends = ("Travel" if request.get("travel") else
+                       "Whether an event-venue weather check is useful")
+            return self._reply(
+                "That is a hybrid event. Would you attend in person or "
+                f"remotely? {depends} depends on that choice.",
+                trace=trace, needs_clarification=True)
+        attendance = request.get("attendance")
+        if mode == "in_person" and attendance == "remote":
+            return self._reply(
+                "That listing is published as in-person only; I won't treat a "
+                "remote option as available. Ask about attending in person if "
+                "you want the venue travel or forecast check.",
+                trace=trace, needs_clarification=True)
+        if mode == "online" and attendance == "in_person":
+            return self._reply(
+                "That listing is online/remote and does not publish an "
+                "in-person venue option, so there is no physical event trip "
+                "or venue forecast to check.",
+                trace=trace, needs_clarification=True)
+        return self._execute_travel_weather(session, occurrence, request, trace)
+
+    def _answer_pending_travel_weather(self, session, text, trace):
+        pending = session.pending_travel_weather
+        if pending is None:
+            return None
+        trace["workflow"] = "travel_weather"
+        lower = " ".join(text.casefold().split())
+        if re.fullmatch(r"(?:cancel|never mind|stop)[.!]?", lower):
+            session.pending_travel_weather = None
+            return self._reply("Cancelled. No travel or weather check was made.",
+                               trace=trace)
+
+        state = pending.get("state")
+        if state == "choose_occurrence":
+            allowed = set(pending.get("candidate_ids") or [])
+            pool = [item for item in session.last_occurrences
+                    if item.get("event_id") in allowed]
+            occurrence, matches = self._resolve_occurrence(
+                session, {"target": text}, candidates=pool)
+            if occurrence is None:
+                if matches:
+                    pending["candidate_ids"] = [item["event_id"] for item in matches]
+                    session.pending_travel_weather = pending
+                    choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
+                    return self._reply(
+                        "That still matches multiple occurrences. Reply with a "
+                        f"more specific title, day/time, or position. Options: {choices}",
+                        trace=trace, needs_clarification=True)
+                return self._reply(
+                    "That still doesn't match the occurrences I asked about. "
+                    "Use one of the offered titles, days/times, or positions, "
+                    "or say cancel.",
+                    trace=trace, needs_clarification=True)
+            session.pending_travel_weather = None
+            request = dict(pending.get("request") or {})
+            request["event_id"] = occurrence["event_id"]
+            return self._prepare_travel_weather(session, request, text, trace)
+
+        if state == "attendance":
+            if re.search(r"\bin person\b|\bon[- ]site\b|\bphysical(?:ly)?\b", lower):
+                attendance = "in_person"
+            elif re.search(r"\bremote(?:ly)?\b|\bonline\b|\bvirtual(?:ly)?\b", lower):
+                attendance = "remote"
+            else:
+                return None
+            session.pending_travel_weather = None
+            request = dict(pending.get("request") or {})
+            request["attendance"] = attendance
+            occurrence = next((item for item in session.last_occurrences
+                               if item.get("event_id") == pending.get("event_id")), None)
+            if occurrence is None:
+                return self._reply(
+                    "Those results are no longer current. Search again or "
+                    "refer to a currently visible occurrence.",
+                    trace=trace, needs_clarification=True)
+            return self._execute_travel_weather(session, occurrence, request, trace)
+
+        if state == "need_destination":
+            value = re.sub(r"^(?:use|destination is|the destination is)\s+", "",
+                           text.strip(" ,.;?"), flags=re.I)
+            question_like = bool(re.match(
+                r"^(?:how|what|what's|whats|when|can|could|would|is|will|do|does)\b", lower))
+            if not value or question_like or re.search(r"\b(?:unknown|not sure|no idea)\b", lower):
+                return self._reply(
+                    "I still need a sufficiently specific venue or street "
+                    "address for the physical event location, or say cancel.",
+                    trace=trace, needs_clarification=True)
+            occurrence = next((item for item in session.last_occurrences
+                               if item.get("event_id") == pending.get("event_id")), None)
+            if occurrence is None:
+                session.pending_travel_weather = None
+                return self._reply(
+                    "Those results are no longer current. Search again or "
+                    "refer to a currently visible occurrence.",
+                    trace=trace, needs_clarification=True)
+            session.pending_travel_weather = None
+            request = dict(pending.get("request") or {})
+            # The user explicitly supplied this destination for the lookup; it
+            # is not written back into the catalog or presented as publisher data.
+            request["destination_override"] = value
+            return self._execute_travel_weather(session, occurrence, request, trace)
+
+        if state == "travel_inputs":
+            request = dict(pending.get("request") or {})
+            extracted = self._extract_travel_inputs(text)
+            for key, value in extracted.items():
+                request[key] = value
+            occurrence = next((item for item in session.last_occurrences
+                               if item.get("event_id") == pending.get("event_id")), None)
+            if occurrence is None:
+                session.pending_travel_weather = None
+                return self._reply(
+                    "Those results are no longer current. Search again or "
+                    "refer to a currently visible occurrence.",
+                    trace=trace, needs_clarification=True)
+            trial = self._travel_inputs(session, request)
+            if trial["missing"]:
+                # Keep the pending state and ask only for what is still absent.
+                session.pending_travel_weather = dict(
+                    pending, request=request)
+                return self._reply(trial["question"], trace=trace,
+                                   needs_clarification=True)
+            session.pending_travel_weather = None
+            return self._execute_travel_weather(session, occurrence, request, trace)
+        return None
+
+    def _extract_travel_inputs(self, text):
+        """Extract only explicit travel inputs from a clarification answer."""
+        out = {}
+        lower = " ".join(text.casefold().replace(".", "").split())
+        method_patterns = (
+            (r"\b(?:bike|biking|bicycle|cycling)\b", "bike"),
+            (r"\b(?:walk|walking|on foot)\b", "walk"),
+            (r"\b(?:drive|driving|car)\b", "car"),
+            (r"\b(?:public transit|transit|subway|bus|train)\b", "public transit"),
+        )
+        for pattern, method in method_patterns:
+            if re.search(pattern, lower):
+                out["method"] = method
+                break
+        origin = re.search(
+            r"\b(?:from|starting from|leaving from)\s+(.+?)(?:\s+(?:by|via|on|using)\s+(?:bike|walking|walk|car|driving|transit|subway|bus|train)\b|\s*(?:,|;|!|$))",
+            text, re.I)
+        if not origin:
+            origin = re.search(
+                r"^(.+?)\s+(?:by|via)\s+(?:bike|walking|walk|car|driving|transit|subway|bus|train)[.!?]*$",
+                text, re.I)
+        if origin:
+            value = origin.group(1).strip(" ,.;?")
+            if value:
+                out["origin"] = value
+        elif not out.get("method") or not re.fullmatch(
+                r"(?:bike|biking|bicycle|cycling|walk|walking|on foot|drive|driving|car|public transit|transit|subway|bus|train)[.!?]?", lower):
+            value = text.strip(" ,.;?")
+            question_like = bool(re.match(
+                r"^(?:how|what|what's|whats|when|can|could|would|is|will|do|does)\b", lower))
+            if (value and not question_like
+                    and not re.search(r"\b(?:cancel|in person|remote|online)\b", lower)
+                    and not re.search(r"\b(?:unknown|not sure|no idea|don't know|do not know)\b", lower)):
+                out["origin"] = re.sub(r"^(?:from|starting from|leaving from)\s+", "", value, flags=re.I)
+        departure = re.search(
+            r"\b((?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:at\s+)?\d{1,2}(?::\d{2})?\s*(?:am|pm))\b",
+            lower)
+        if departure:
+            out["departure_time"] = departure.group(1)
+        return out
+
+    def _travel_inputs(self, session, request):
+        _defaults, saved, _interests = preference_defaults(self._preferences())
+        # Standalone inputs come only from this request/pending clarification
+        # or approved saved preferences. Search-refinement travel state is not
+        # an approved standalone default, and a one-turn override is deliberately
+        # not retained as a hidden default for later independent questions.
+        origin = request.get("origin") or saved.get("origin")
+        method = request.get("method") or saved.get("method")
+        missing = []
+        if not origin:
+            missing.append("origin")
+        if not method:
+            missing.append("method")
+        if not missing:
+            return {"origin": origin, "method": method, "missing": []}
+        if len(missing) == 2:
+            question = ("Where would you leave from, and how would you travel "
+                        "(car, public transit, walk, or bike)?")
+        elif missing == ["origin"]:
+            question = "Where would you leave from?"
+        else:
+            question = "How would you travel — car, public transit, walk, or bike?"
+        return {"origin": origin, "method": method, "missing": missing,
+                "question": question}
+
+    def _parse_departure_time(self, value):
+        """Resolve supported explicit departure wording in America/New_York."""
+        if not value:
+            return None, None
+        try:
+            iso_value = str(value).strip()
+            if iso_value.endswith("z"):
+                iso_value = iso_value[:-1] + "Z"
+            parsed = datetime.fromisoformat(iso_value)
+        except (TypeError, ValueError):
+            parsed = None
+        if parsed is not None:
+            if parsed.utcoffset() is None:
+                # Users mean the event-local demo timezone when they supply a
+                # plain ISO NYC date/time; provider calls still receive an
+                # explicit offset as required by the tool contract.
+                parsed = parsed.replace(tzinfo=NY)
+            return parsed.isoformat(), None
+
+        lower = " ".join(str(value).casefold().replace(".", "").split())
+        now = self.now()
+        day = None
+        if re.search(r"\btoday\b", lower):
+            day = now.date()
+        elif re.search(r"\btomorrow\b", lower):
+            day = now.date() + timedelta(days=1)
+        else:
+            for name, weekday in DAY_NAMES.items():
+                if re.search(rf"\b{name}\b", lower):
+                    day = now.date() + timedelta(days=(weekday - now.date().weekday()) % 7)
+                    break
+        clock = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", lower)
+        if not clock or day is None:
+            return None, "Give the departure as an ISO timestamp or an NYC date/time such as “tomorrow at 9 am”."
+        hour = int(clock.group(1))
+        minute = int(clock.group(2) or 0)
+        if minute > 59 or not 1 <= hour <= 12:
+            return None, "That departure time is invalid."
+        if clock.group(3) == "pm" and hour != 12:
+            hour += 12
+        if clock.group(3) == "am" and hour == 12:
+            hour = 0
+        try:
+            return datetime.combine(day, time(hour, minute), tzinfo=NY).isoformat(), None
+        except ValueError:
+            return None, "That departure time is invalid."
+
+    def _occurrence_start(self, occurrence):
+        try:
+            if not occurrence.get("start_date") or not occurrence.get("start_time"):
+                return None
+            zone = ZoneInfo(occurrence.get("timezone") or "America/New_York")
+            return datetime.combine(
+                date.fromisoformat(occurrence["start_date"]),
+                time.fromisoformat(occurrence["start_time"]), tzinfo=zone)
+        except (TypeError, ValueError, ZoneInfoNotFoundError):
+            return None
+
+    def _execute_travel_weather(self, session, occurrence, request, trace):
+        destination = request.get("destination_override") or event_location(occurrence)
+        mode = occurrence.get("resolved_attendance_mode") or occurrence.get("attendance_mode")
+        remote = mode == "online" or request.get("attendance") == "remote"
+        physical_hybrid = mode == "hybrid" and request.get("attendance") == "in_person"
+        results = {}
+        calls = {}
+
+        needs_physical_lookup = ((request.get("travel") and not remote)
+                                 or (request.get("weather") and not remote))
+        if not destination and needs_physical_lookup:
+            session.pending_travel_weather = {
+                "state": "need_destination", "event_id": occurrence["event_id"],
+                "request": dict(request),
+            }
+            return self._reply(
+                "The listing does not publish a sufficiently specific venue or "
+                "street address; I won't fabricate a route or forecast from a "
+                "borough-only location. What exact venue or street address "
+                "should I use, or say cancel?",
+                trace=trace, needs_clarification=True)
+
+        if request.get("travel"):
+            if remote:
+                results["travel"] = {"status": "not_needed", "method": request.get("method")}
+            elif not destination:
+                results["travel"] = {"status": "destination_unavailable"}
+            else:
+                inputs = self._travel_inputs(session, request)
+                if inputs["missing"]:
+                    session.pending_travel_weather = {
+                        "state": "travel_inputs", "event_id": occurrence["event_id"],
+                        "request": dict(request),
+                    }
+                    return self._reply(inputs["question"], trace=trace,
+                                       needs_clarification=True)
+                departure, departure_error = self._parse_departure_time(
+                    request.get("departure_time"))
+                if not departure_error and departure:
+                    try:
+                        if datetime.fromisoformat(departure) < self.now() - timedelta(minutes=1):
+                            departure_error = "That departure time is in the past; give a future NYC departure time or omit it for depart-now."
+                    except ValueError:
+                        departure_error = "That departure time is invalid."
+                if departure_error:
+                    session.pending_travel_weather = {
+                        "state": "travel_inputs", "event_id": occurrence["event_id"],
+                        "request": dict(request),
+                    }
+                    return self._reply(departure_error, trace=trace,
+                                       needs_clarification=True)
+                origin, method = inputs["origin"], inputs["method"]
+                calls["travel"] = (
+                    "get_travel_time",
+                    lambda: self.travel_time(
+                        origin, destination, method, departure_time=departure),
+                )
+
+        if request.get("weather"):
+            if mode == "online" or (mode == "hybrid" and request.get("attendance") == "remote"):
+                results["weather"] = {"status": "not_applicable_online"}
+            elif not destination:
+                results["weather"] = {"status": "location_unavailable"}
+            else:
+                start = self._occurrence_start(occurrence)
+                if start is None:
+                    results["weather"] = {"status": "time_unavailable"}
+                else:
+                    calls["weather"] = (
+                        "get_weather_forecast",
+                        lambda: self.weather_forecast(destination, start.isoformat()),
+                    )
+
+        # The real Google helpers fail before the network when credentials are
+        # absent. Preflight that systemic configuration problem once instead of
+        # invoking both independent lookups just to receive the same failure.
+        if calls and not os.environ.get("GOOGLE_MAPS_API_KEY", "").strip():
+            real_google = ((self.travel_time is get_travel_time)
+                           or (self.weather_forecast is get_weather_forecast))
+            if real_google:
+                for key, (name, _callback) in list(calls.items()):
+                    if ((key == "travel" and self.travel_time is get_travel_time)
+                            or (key == "weather" and self.weather_forecast is get_weather_forecast)):
+                        results[key] = {"status": "provider_error", "error_code": "missing_key"}
+                        trace["tool_calls"].append({
+                            "name": name, "status": "error", "detail": "missing_key",
+                            "elapsed_ms": 0})
+                        calls.pop(key)
+        results.update(self._run_lookup_tools(calls, trace))
+        travel_text = self._format_travel(results.get("travel"), occurrence) if request.get("travel") else None
+        weather_text = self._format_weather(results.get("weather"), occurrence) if request.get("weather") else None
+        parts = [part for part in (travel_text, weather_text) if part]
+        summary = {
+            "occurrence_id": occurrence.get("event_id"),
+            "travel": self._lookup_summary("travel", results.get("travel")),
+            "weather": self._lookup_summary("weather", results.get("weather")),
+        }
+        return self._reply(" ".join(parts), trace=trace, travel_weather=summary)
+
+    def _run_lookup_tools(self, calls, trace):
+        """Run independent provider calls concurrently, preserving partial success."""
+        results = {}
+        if not calls:
+            return results
+        executor = concurrent.futures.ThreadPoolExecutor(max_workers=len(calls))
+        started = {key: time_module.monotonic() for key in calls}
+        records = {}
+        futures = {}
+        for key, (name, callback) in calls.items():
+            record = {"name": name, "status": "ok"}
+            records[key] = record
+            trace["tool_calls"].append(record)
+            futures[key] = executor.submit(callback)
+        deadline = time_module.monotonic() + self.tool_timeout
+        try:
+            for key, future in futures.items():
+                remaining = deadline - time_module.monotonic()
+                try:
+                    if future.done():
+                        results[key] = future.result(timeout=0)
+                    elif remaining <= 0:
+                        raise concurrent.futures.TimeoutError()
+                    else:
+                        results[key] = future.result(timeout=remaining)
+                except concurrent.futures.TimeoutError:
+                    records[key]["status"] = "timeout"
+                    records[key]["detail"] = "timeout"
+                    results[key] = {"status": "timeout"}
+                except ProviderError as error:
+                    records[key]["status"] = "error"
+                    records[key]["detail"] = error.code
+                    results[key] = {"status": "provider_error", "error_code": error.code}
+                except ValueError:
+                    records[key]["status"] = "error"
+                    records[key]["detail"] = "invalid_request"
+                    results[key] = {"status": "invalid_arguments"}
+                except Exception:
+                    records[key]["status"] = "error"
+                    records[key]["detail"] = "operation_failed"
+                    results[key] = {"status": "provider_error", "error_code": "service_failure"}
+                finally:
+                    records[key]["elapsed_ms"] = round(
+                        (time_module.monotonic() - started[key]) * 1000, 1)
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+        return results
+
+    @staticmethod
+    def _provider_text(code):
+        return {
+            "missing_key": "the Google API key is not configured",
+            "access_denied": "the provider denied access; check the API configuration",
+            "rate_limit_or_quota": "the provider quota or rate limit was reached",
+            "service_failure": "the provider is temporarily unavailable",
+            "timeout": "the provider timed out",
+        }.get(code, "the provider is temporarily unavailable")
+
+    def _format_travel(self, result, occurrence):
+        if not isinstance(result, dict):
+            result = {"status": "provider_error", "error_code": "service_failure"}
+        result = result or {"status": "provider_error", "error_code": "service_failure"}
+        status = result.get("status")
+        destination = event_location(occurrence) or occurrence.get("display_location") or "the event location"
+        if status == "not_needed":
+            return ("Travel is unnecessary for the online/remote option. "
+                    "That zero-minute remote option is not travel to the physical venue.")
+        if status == "destination_unavailable":
+            return ("I can't estimate travel because the listing does not publish "
+                    "a sufficiently specific venue or street address; I won't "
+                    "fabricate a route to a borough-only location. Check the "
+                    "publisher link or provide the exact destination.")
+        if status == "no_route":
+            return f"The provider returned no route to {destination}; this is different from an unavailable estimate."
+        if status == "timeout":
+            return ("The travel provider did not answer in time. I stopped waiting; "
+                    "the provider worker may finish internally, but no further action "
+                    "will be taken with it.")
+        if status == "invalid_arguments":
+            return "The travel request was invalid, so I did not call the provider."
+        if status != "ok":
+            return "I couldn't estimate travel because " + self._provider_text(result.get("error_code")) + "."
+        minutes = result.get("duration_minutes")
+        if type(minutes) not in (int, float) or not isfinite(minutes):
+            return "The travel provider returned an unusable duration, so the estimate is unavailable."
+        method = result.get("method") or "the selected method"
+        text = f"Travel by {method} to {destination} is about {minutes:.0f} minutes"
+        timing = result.get("timing")
+        if timing == "requested_departure":
+            text += f" for the requested departure at {result.get('requested_departure_time')}"
+        elif timing == "time_independent":
+            text += "; walking and biking estimates are time-independent"
+        else:
+            text += " departing now"
+        return text + ". This is a duration estimate only, not turn-by-turn directions or an arrival-time calculation."
+
+    def _format_weather(self, result, occurrence):
+        if not isinstance(result, dict):
+            result = {"status": "provider_error", "error_code": "service_failure"}
+        result = result or {"status": "provider_error", "error_code": "service_failure"}
+        status = result.get("status")
+        if status == "not_applicable_online":
+            return "Because the selected attendance is online/remote, there is no event-venue weather check."
+        if status == "location_unavailable":
+            return ("I can't check event weather because the listing lacks a "
+                    "sufficiently specific venue or street address; a borough-only "
+                    "location is too broad.")
+        if status == "time_unavailable":
+            return "I can't choose a forecast hour because the occurrence lacks a usable timezone-aware start date/time."
+        if status == "outside_forecast_window":
+            return ("The event is outside the provider's 240-hour hourly forecast "
+                    "window, so an event-date forecast is not available yet. "
+                    "Check again closer to the event; I won't substitute current weather.")
+        if status == "location_not_found":
+            return "The weather provider could not resolve the event location."
+        if status == "forecast_unavailable":
+            return "The provider has no hourly forecast for that event time."
+        if status == "timeout":
+            return ("The weather provider did not answer in time. I stopped waiting; "
+                    "the provider worker may finish internally, but no further action "
+                    "will be taken with it.")
+        if status == "invalid_arguments":
+            return "The weather request was invalid, so I did not call the provider."
+        if status != "ok":
+            return "I couldn't check the forecast because " + self._provider_text(result.get("error_code")) + "."
+
+        if not result.get("forecast_start") or not result.get("forecast_end"):
+            return "The weather provider returned an incomplete forecast interval, so the event forecast is unavailable."
+
+        def degrees(value):
+            if not isinstance(value, dict):
+                return None
+            amount = value.get("degrees", value.get("value"))
+            if type(amount) not in (int, float):
+                return None
+            unit = str(value.get("unit") or "").replace("FAHRENHEIT", "°F").replace("CELSIUS", "°C")
+            return f"{amount:g}{unit}" if unit else f"{amount:g}"
+
+        def speed(value):
+            if not isinstance(value, dict):
+                return None
+            amount = (value.get("speed") or {}).get("value") if isinstance(value.get("speed"), dict) else value.get("value")
+            unit = (value.get("speed") or {}).get("unit") if isinstance(value.get("speed"), dict) else value.get("unit")
+            return f"{amount:g} {str(unit).lower()}" if type(amount) in (int, float) and unit else None
+
+        precipitation_data = result.get("precipitation")
+        if not isinstance(precipitation_data, dict):
+            precipitation_data = {}
+        probability_data = precipitation_data.get("probability")
+        if not isinstance(probability_data, dict):
+            probability_data = {}
+        precipitation = probability_data.get("percent")
+        fields = [
+            result.get("conditions") or "conditions unavailable",
+            "temperature " + (degrees(result.get("temperature")) or "unavailable"),
+            ("precipitation chance " + (f"{precipitation:g}%" if type(precipitation) in (int, float) else "unavailable")),
+        ]
+        wind = speed(result.get("wind") or {})
+        if wind:
+            fields.append("wind " + wind)
+        humidity = result.get("relative_humidity")
+        if type(humidity) in (int, float):
+            fields.append(f"humidity {humidity:g}%")
+        return (f"For {result.get('resolved_location') or result.get('location') or event_location(occurrence) or occurrence.get('display_location')}, "
+                f"the forecast hour {result.get('forecast_start')}–{result.get('forecast_end')} "
+                f"is: {', '.join(fields)}. This covers the occurrence's start-hour "
+                "interval only, not necessarily the whole event, and it is not a cancellation prediction.")
+
+    @staticmethod
+    def _lookup_summary(kind, result):
+        if not result:
+            return None
+        if not isinstance(result, dict):
+            return {"status": "provider_error", "error_code": "service_failure"}
+        if kind == "travel":
+            return {key: result.get(key) for key in (
+                "status", "method", "duration_minutes", "timing",
+                "departure_time_used", "requested_departure_time", "error_code")
+                if result.get(key) is not None}
+        return {key: result.get(key) for key in (
+            "status", "forecast_start", "forecast_end", "conditions",
+            "resolved_location", "error_code")
+            if result.get(key) is not None}
 
 
     # -- preferences -------------------------------------------------------
@@ -1282,10 +2245,21 @@ class Agent:
             allowed = set(pending.get("candidate_ids") or [])
             pool = [item for item in session.last_occurrences
                     if item.get("event_id") in allowed]
-            occurrence, _matches = self._resolve_occurrence(
+            occurrence, matches = self._resolve_occurrence(
                 session, {"target": text}, candidates=pool)
             if occurrence is None:
-                return None
+                if matches:
+                    pending["candidate_ids"] = [item["event_id"] for item in matches]
+                    session.pending_calendar = pending
+                    choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
+                    return self._reply(
+                        "That still matches multiple shifts. Reply with a more "
+                        f"specific title, day/time, or position. Options: {choices}",
+                        trace=trace, needs_clarification=True)
+                return self._reply(
+                    "That still doesn't match the shifts I asked about. Use "
+                    "one of the offered titles, days/times, or positions, or say cancel.",
+                    trace=trace, needs_clarification=True)
             session.pending_calendar = None
             calendar = dict(pending.get("calendar") or {})
             calendar["event_id"] = occurrence["event_id"]
@@ -1298,9 +2272,19 @@ class Agent:
             allowed = set(pending.get("candidate_ids") or [])
             pool = [entry for entry in self.store.list_calendar_entries()
                     if entry.get("entry_id") in allowed]
-            entry, _matches = self._resolve_entry({"target": text}, entries=pool)
+            entry, matches = self._resolve_entry({"target": text}, entries=pool)
             if entry is None:
-                return None
+                if matches:
+                    pending["candidate_ids"] = [item["entry_id"] for item in matches]
+                    session.pending_calendar = pending
+                    return self._reply(
+                        f"That still matches {len(matches)} saved calendar entries. "
+                        "Reply with a more specific title, day/time, or chronological position.",
+                        trace=trace, needs_clarification=True)
+                return self._reply(
+                    "That still doesn't match the saved calendar entries I asked "
+                    "about. Reply more specifically or say cancel.",
+                    trace=trace, needs_clarification=True)
             session.pending_calendar = None
             calendar = dict(pending.get("calendar") or {})
             calendar["entry_id"] = entry["entry_id"]
@@ -1387,22 +2371,30 @@ class Agent:
         if action != "remove" and starts_at and ends_at:
             call = {"name": "check_calendar_conflict", "status": "ok"}
             trace["tool_calls"].append(call)
+            started = time_module.monotonic()
             try:
                 conflict = self.calendar_tools.check_calendar_conflict(
                     starts_at, ends_at, exclude_entry_id=entry_id if action == "edit" else None,
                 )["has_conflict"]
             except Exception:
                 call["status"] = "error"
+                call["detail"] = "availability_unverified"
                 conflict = None
+            finally:
+                call["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
         call = {"name": "preview_calendar_edit", "status": "ok"}
         trace["tool_calls"].append(call)
+        started = time_module.monotonic()
         try:
             proposal = self.calendar_tools.preview_calendar_edit(
                 action, entry_id=entry_id, **fields)
         except (ValueError, PermissionError) as error:
             call["status"] = "error"
+            call["detail"] = "invalid_or_rejected"
             return self._reply(f"I couldn't prepare that calendar change: {error}",
                                trace=trace, error=True)
+        finally:
+            call["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
         preview_id = proposal["preview_id"]
         old_preview = (session.pending_preview or {}).get("preview_id")
         if old_preview and old_preview != preview_id:
@@ -1424,13 +2416,16 @@ class Agent:
         )
 
     def _occurrence_label(self, occurrence):
-        when = occurrence.get("start_date") or "date unknown"
+        when = (_readable_date(occurrence["start_date"])
+                if occurrence.get("start_date") else "date unknown")
         if occurrence.get("start_time"):
             when += " " + occurrence["start_time"]
         title = occurrence.get("title") or "Untitled"
         location = occurrence.get("display_location")
         suffix = f" — {location}" if location and location != "Location not published" else ""
-        return f"“{title}” — {when}{suffix}"
+        position = occurrence.get("display_occurrence_index")
+        prefix = f"row {position}: " if type(position) is int else ""
+        return f"{prefix}“{title}” — {when}{suffix}"
 
     def _occurrence_reference_score(self, target, occurrence):
         """Score a natural-language occurrence reference against public fields."""
@@ -1484,6 +2479,15 @@ class Agent:
 
     def _resolve_occurrence(self, session, calendar, *, candidates=None):
         candidates = list(session.last_occurrences if candidates is None else candidates)
+        # Tests and older in-memory sessions may contain rows without display
+        # grouping metadata. Treat each such row as its own single-occurrence
+        # card; production rows carry exact metadata from flatten_occurrences.
+        candidates = [
+            dict(item,
+                 display_card_index=item.get("display_card_index") or index,
+                 display_card_occurrence_count=item.get("display_card_occurrence_count") or 1)
+            for index, item in enumerate(candidates, start=1)
+        ]
         target = (calendar.get("target") or "").strip()
         lower = " ".join(target.casefold().replace(".", "").split())
 
@@ -1501,6 +2505,14 @@ class Agent:
             start_time=lambda item: item.get("start_time"),
         )
 
+        event_position = _event_position_reference(lower)
+        if event_position is not None:
+            card_matches = [item for item in filtered
+                            if item.get("display_card_index") == event_position]
+            if len(card_matches) == 1:
+                return card_matches[0], card_matches
+            return None, card_matches
+
         positioned = _position_resolution(filtered, lower)
         if positioned is not None:
             return positioned
@@ -1509,6 +2521,12 @@ class Agent:
             target, filtered, lambda item: item)
         if reference_matches is not None:
             return selected, reference_matches
+
+        if not _reference_parts(target) and session.selected_occurrence_id is not None:
+            remembered = [item for item in filtered
+                          if item.get("event_id") == session.selected_occurrence_id]
+            if len(remembered) == 1:
+                return remembered[0], remembered
 
         if generic and len(candidates) == 1:
             return candidates[0], candidates
@@ -1538,6 +2556,7 @@ class Agent:
                 "results. Use a visible title, day/time, or list position, or search again.",
                 trace=trace, needs_clarification=True)
 
+        session.selected_occurrence_id = occurrence["event_id"]
         if not occurrence.get("start_date") or not occurrence.get("start_time"):
             return self._reply(
                 "That shift does not publish a usable start date/time. "
@@ -1766,7 +2785,8 @@ class Agent:
         else:
             message = (f"I couldn't find qualifying options for “{query}”"
                        f"{where} in this search.")
-        notes = _diagnostic_notes(result)
+        notes = _diagnostic_notes(
+            result, exclude={offer["diagnostic"]} if offer and offer.get("diagnostic") else ())
         if notes:
             message += " Note: " + "; ".join(notes) + "."
         if not events and not notes:
@@ -1782,7 +2802,8 @@ class Agent:
     @staticmethod
     def _reply(message, *, trace=None, needs_clarification=False,
                applied=None, events=None, diagnostics=None, relaxation=None,
-               proposal=None, preferences=None, feedback=None, error=False):
+               proposal=None, preferences=None, feedback=None,
+               travel_weather=None, error=False):
         return {
             "message": message,
             "needs_clarification": needs_clarification,
@@ -1793,6 +2814,7 @@ class Agent:
             "proposal": proposal,
             "preferences": preferences,
             "feedback": feedback,
+            "travel_weather": travel_weather,
             "error": error,
             "trace": trace or {"tool_calls": [], "model_calls": 0},
         }

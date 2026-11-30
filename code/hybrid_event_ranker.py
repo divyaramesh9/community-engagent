@@ -118,8 +118,26 @@ class HybridRanker:
 
     def rank_candidates(self, query, events, limit):
         """Expose ranked backups for hard filters that run after scoring."""
-        if not query.strip() or not events or not limit:
+        if not events or not limit:
             return []
+        if not query.strip():
+            series = defaultdict(list)
+            key_order = []
+            for event in events:
+                key = series_key(event)
+                if key not in series:
+                    key_order.append(key)
+                series[key].append(event)
+            results = []
+            for key in key_order:
+                occurrences = sorted(series[key], key=lambda e: (
+                    e["start_date"], e["start_time"] or "99:99", e["event_id"]))
+                event = dict(occurrences[0], score=0.0)
+                options = occurrence_options(occurrences)
+                event["occurrences"] = options
+                event["occurrence_count"] = len(options)
+                results.append(event)
+            return results[:limit]
         topic = (self.topical_query(query) if self.topical_query else query) or query
         topic = topic.strip() or query
         documents = tuple(

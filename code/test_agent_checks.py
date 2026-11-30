@@ -189,6 +189,65 @@ class TestSearchFlow(AgentCase):
         self.assertEqual(scripted.contexts[0]["today"], FIXED.date().isoformat())
         self.assertIn("now_nyc", scripted.contexts[0])
 
+    def test_generic_browse_replaces_stale_topic_and_enforces_borough(self):
+        stub = StubSearch({"events": [], "unverified_counts": {},
+                           "eligible_count": 0})
+        agent = self.make([
+            {"action": "search", "query": "soup kitchens"},
+            {"action": "search",
+             "filter_updates": {"date_from": "2026-12-07",
+                                "date_to": "2026-12-13"}},
+        ], tools=stub)
+        session = agent.new_session()
+        agent.handle(session, "soup kitchens")
+        response = agent.handle(session, "any event in the bronx next week")
+
+        self.assertEqual(stub.calls[-1]["query"], "civic and community events")
+        self.assertEqual(list(stub.calls[-1]["filters"]["boroughs"]), ["Bronx"])
+        self.assertNotIn("soup kitchens", response["message"])
+        self.assertIn("in Bronx", response["message"])
+        self.assertIn("from December 7, 2026 to December 13, 2026",
+                      response["message"])
+        self.assertNotIn("2026-12-07", response["message"])
+
+    def test_citywide_request_suppresses_saved_soft_borough(self):
+        self.store.update_preferences({
+            "borough": "Manhattan", "borough_enforcement": "prefer"})
+        stub = StubSearch({"events": [], "unverified_counts": {},
+                           "eligible_count": 0})
+        agent = self.make([
+            {"action": "search", "query": "voter registration or campaigning events",
+             "filter_updates": {"date_from": "2026-12-01",
+                                "date_to": "2026-12-31"}},
+            {"action": "search", "filter_updates": {"weekdays": [5]}},
+        ], tools=stub)
+        session = agent.new_session()
+        agent.handle(
+            session,
+            "voter registration or campaigning events across all five boroughs next month")
+        self.assertNotIn("Manhattan", stub.calls[-1]["query"])
+        self.assertNotIn("boroughs", stub.calls[-1]["filters"])
+
+        agent.handle(session, "on Saturday")
+        self.assertNotIn("Manhattan", stub.calls[-1]["query"])
+        self.assertNotIn("boroughs", stub.calls[-1]["filters"])
+
+    def test_borough_relaxation_does_not_repeat_diagnostic_note(self):
+        stub = StubSearch({"events": [], "unverified_counts": {"borough": 2},
+                           "eligible_count": 2})
+        agent = self.make([{
+            "action": "search",
+            "filter_updates": {"boroughs": ["Bronx"],
+                               "date_from": "2026-12-07",
+                               "date_to": "2026-12-13"},
+        }], tools=stub)
+        response = agent.handle(agent.new_session(),
+                                "events in the bronx next week")
+        self.assertIsNotNone(response["relaxation"])
+        self.assertEqual(response["message"].casefold().count("don't publish a borough"), 1)
+        self.assertNotIn("couldn't be checked against your borough requirement",
+                         response["message"])
+
 
 class TestRuleInterpreter(AgentCase):
     """The offline fallback resolves relative dates against the injected clock."""
@@ -239,6 +298,21 @@ class TestRuleInterpreter(AgentCase):
                 "action": "calendar",
                 "calendar": {"operation": "add_event", "target": "event 2", "event_id": 2},
             })
+
+    def test_next_week_and_month_are_explicit_date_ranges(self):
+        week = self.interpret("events in the bronx next week")
+        start = datetime.fromisoformat(week["filter_updates"]["date_from"]).date()
+        end = datetime.fromisoformat(week["filter_updates"]["date_to"]).date()
+        self.assertEqual(start.weekday(), 0)
+        self.assertEqual((end - start).days, 6)
+        self.assertGreater(start, FIXED.date())
+
+        month = self.interpret("events next month")
+        first = datetime.fromisoformat(month["filter_updates"]["date_from"]).date()
+        last = datetime.fromisoformat(month["filter_updates"]["date_to"]).date()
+        self.assertEqual(first.day, 1)
+        self.assertEqual((last + timedelta(days=1)).day, 1)
+        self.assertGreater(first, FIXED.date().replace(day=1))
 
     def test_unsupported_cost(self):
         out = self.interpret("free events only")

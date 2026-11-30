@@ -15,7 +15,7 @@ import event_metadata
 from gemini_client import EXTRACTION_FIELDS
 import scrape_events as scrape
 import tools
-from event_retrieval import search_events
+from event_retrieval import BROWSE_ALL_QUERY, search_events
 from user_db import UserStore
 
 
@@ -39,6 +39,36 @@ class Regression(unittest.TestCase):
 
     def size(self):
         return self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+    def test_browse_all_query_uses_unranked_catalog_browse(self):
+        self.add()
+        seen = []
+
+        def ranker(query, rows, limit):
+            seen.append(query)
+            return [dict(row, score=0.0) for row in rows[:limit]]
+
+        self.tool.ranker = ranker
+        result = self.tool.search_events(BROWSE_ALL_QUERY)
+        self.assertEqual(seen, [""])
+        self.assertEqual(len(result["events"]), 1)
+
+    def test_empty_query_browse_groups_recurring_shifts(self):
+        from hybrid_event_ranker import HybridRanker
+        ranker = object.__new__(HybridRanker)  # empty-query browse never touches the ONNX models
+
+        def row(event_id, start):
+            return {"event_id": event_id, "title": "Pantry packing",
+                    "organizer": "Mutual aid group", "venue_name": "Community center",
+                    "street_address": None, "location_text": None, "borough": "Bronx",
+                    "start_date": self.day, "start_time": start,
+                    "end_date": self.day, "end_time": None,
+                    "timezone": "America/New_York", "registration_url": None}
+
+        result = ranker.rank_candidates("", [row(1, "10:00"), row(2, "14:00")], 8)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["occurrence_count"], 2)
+        self.assertEqual([shift["event_id"] for shift in result[0]["occurrences"]], [1, 2])
 
     def test_source_metadata_rules(self):
         fixtures = [
@@ -258,6 +288,42 @@ class Regression(unittest.TestCase):
         with patch.object(scrape, "SOURCES", [("NYC Council", url, lambda *_: [listing], None)]):
             refs = [("NYC Council", url, url)]
             self.assertEqual(scrape.live_source_verifier()(updated, refs), [url])
+
+    def test_new_york_cares_live_verification_uses_targeted_session_payload(self):
+        from lxml import html
+        project_url = "https://www.newyorkcares.org/project/abc123"
+        payload = [{
+            "Public_Session_Name__c": "Beautify Soundview Park",
+            "Community_Partner_Name__c": "The Bronx is Blooming",
+            "Status__c": "Published",
+            "Session_Start_Date__c": self.day,
+            "Session_Start_Time__c": "10:00:00.000Z",
+            "Session_End_Date__c": self.day,
+            "Session_End_Time__c": "13:00:00.000Z",
+            "Borough__c": "The Bronx",
+            "Location_Name__tl": "Soundview Park",
+        }]
+        document = html.fromstring(
+            '<script type="application/json" id="session-tl-data">'
+            + json.dumps(payload) + "</script>"
+        )
+
+        def forbidden_full_feed(*_args):
+            raise AssertionError("full New York Cares feed should not be loaded")
+
+        sources = [
+            ("New York Cares", "https://www.newyorkcares.org/api/search/1?html=true&variant=full",
+             forbidden_full_feed, None)
+        ]
+        event = dict(title="Beautify Soundview Park", start_date=self.day,
+                     start_time="10:00", end_time="13:00", end_date=self.day,
+                     location_text="The Bronx", venue_name=None, street_address=None)
+        refs = [("New York Cares", project_url, project_url)]
+        with patch.object(scrape, "SOURCES", sources), \
+             patch.object(scrape, "fetch", return_value=document) as fetch:
+            self.assertEqual(scrape.live_source_verifier()(event, refs), [project_url])
+        self.assertIn("/api/session/retrieve/abc123", fetch.call_args.args[0])
+        self.assertEqual(fetch.call_args.kwargs["timeout"], 10)
 
     def test_route_requires_a_specific_physical_place(self):
         for place in ("The Bronx", "Queens, NY, 11421 United States (map)",
