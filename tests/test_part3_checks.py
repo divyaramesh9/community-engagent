@@ -5,6 +5,11 @@ stores, catalog refresh helpers, and approval backend with temporary databases.
 External publisher/provider behavior is mocked only at those boundaries.
 """
 
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+
+
 from datetime import datetime, timedelta
 import os
 import re

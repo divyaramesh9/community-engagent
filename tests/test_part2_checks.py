@@ -4,6 +4,11 @@ All tests use temporary databases and deterministic interpreters. No Gemini,
 Google, publisher, or network calls are made.
 """
 
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+
+
 from datetime import datetime
 import json
 import socket
@@ -510,7 +515,7 @@ class TestTrustedServerBoundary(unittest.TestCase):
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
             command = [
-                sys.executable, str(Path(__file__).with_name("server.py")),
+                sys.executable, str(Path(__file__).resolve().parents[1] / "code" / "server.py"),
                 "--port", str(port), "--db", str(catalog),
                 "--user-db", str(root / "users.sqlite"),
                 "--no-verify", "--interpreter", "rule",

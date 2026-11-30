@@ -137,8 +137,8 @@ transcript.
 Offline verification commands:
 
 ```bash
-.venv/bin/python -m unittest discover -s code
-.venv/bin/python code/check_integration.py
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python tests/check_integration.py
 ```
 
 Optional user-initiated live checks are documented in `README.md`; do not run

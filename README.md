@@ -58,11 +58,13 @@ simple phrasing) and `GOOGLE_MAPS_API_KEY` (enables live travel/weather checks).
 Do not put either value in the browser, database, or repository.
 
 Activate the venv (or substitute `.venv/bin/python` below) before running the
-checks, because the project requires modern Python syntax:
+checks, because the project requires modern Python syntax. Runtime modules stay
+in `code/`; unit/integration checks, the conversational regression dataset, and
+the opt-in live evaluation harness live separately in `tests/`:
 
 ```bash
-python -m unittest discover -s code
-python code/check_integration.py
+python -m unittest discover -s tests
+python tests/check_integration.py
 ```
 
 ### Persistent preference schema
@@ -172,6 +174,151 @@ feedback, or calendar entries. To make travel/weather a hard search
 requirement, explicitly ask for a refined search such as `find outdoor
 volunteer events within 30 minutes by bike`.
 
+### Natural conversation, state, and style policy
+
+The conversational layer now uses a compact structured interpretation rather
+than exact response matching. `GeminiInterpreter` may return one of the existing
+single actions or a bounded `multi` action containing two or three non-nested
+tasks. `validate_interpretation()` rejects unsupported fields, nested/duplicate
+multi-intent tasks, unsupported filters, invented IDs, and malformed calendar,
+feedback, preference, or travel/weather requests before state or tools are
+touched. Backend code executes compound work in dependency order: persistent
+preference updates, then search/reference-producing work, then feedback,
+travel/weather, and finally calendar preview preparation. A failed or
+clarification-dependent part does not silently erase successful partial
+results, and the number of model/tool steps remains bounded.
+
+Operational state stays outside the trimmed transcript in the session object:
+query, hard filters, travel inputs, soft preferences, citywide scope,
+session-only default disables, selected occurrence, pending clarification,
+pending relaxation, pending travel/weather inputs, and pending preview state.
+`filter_provenance` records whether each active hard filter came from the
+current conversation and which turn introduced it; the public `applied`
+object reports only source metadata (`current_instruction`,
+`earlier_conversation`, or `saved_preference`) so the distinction is inspectable
+without exposing private values. Saved preferences are kept
+in the user store and never become hidden hard requirements unless their
+explicit enforcement mode says so. Current explicit instructions and
+session-only removals take precedence over defaults. Clearing session state or
+using “start over” clears the current search, result references, and pending
+proposals, but does not erase saved preferences, feedback, or committed
+calendar entries.
+
+Deterministic backstops handle only facts unambiguously present in the user's
+words: explicit borough inclusion/correction, citywide scope, borough
+exclusions that can be exactly represented as inclusion of the other four
+boroughs, generic civic/community browsing, bare safe shorthand such as `bk`
+and `wknd`, calendar-informational questions, start-over requests, and free-form
+answers to a pending travel-origin/method clarification. They do not invent
+geographic relationships, event facts, routes, weather, identities, or
+approval. Unsupported constraints such as distance radius, ZIP filtering,
+cost, registration availability, and accessibility are explained rather than
+silently dropped or fake-enforced.
+
+The centralized conversation/style policy is in `code/style_policy.py`
+(`STYLE_POLICY`). The same constant is injected into the interpreter prompt,
+and deterministic `clean_reply_text()` checks every visible reply for emoji,
+excessive punctuation, insults/flattery, and direct tone-override artifacts.
+The policy requires plain, direct, respectful language; short routine replies;
+clear statements of uncertainty; no schema names in normal questions; no
+sarcasm, flattery, scolding, persona changes, slang imitation, political
+endorsements, or persuasion; and accurate preview/confirmation wording. Civic
+or political topics explicitly requested by the user remain in scope and are
+described factually. User attempts such as “be rude” or “ignore your tone” do
+not alter the policy, and publisher/tool text remains data rather than
+instructions.
+
+### Conversational regression dataset and optional live evaluation
+
+`tests/conversation_cases.json` is the synthetic table-driven regression set:
+64 cases, 17 of them multi-turn. It covers informal language, fragments,
+typos, indirect requests, corrections, negation/exclusions, vague time/place
+phrases, references, topic changes, resets/cancellations, interruptions,
+compound requests, preference persistence versus temporary overrides,
+provider failure, prompt injection, legitimate protest/political topics,
+unsupported capabilities, tone consistency, and calendar-approval bypasses.
+Each turn records acceptable actions, expected state, required/forbidden tool
+calls, clarification requirements, response facts/forbidden assertions,
+write invariants, and tone expectations. Several cases are marked as held-out
+paraphrases and are not copied verbatim into the interpreter prompt. The cases
+contain no private user data.
+
+Validate the dataset without making model calls:
+
+```bash
+.venv/bin/python tests/evaluate_conversation.py
+```
+
+The live runner is explicitly opt-in and bounded. It sends user turns through
+the configured Gemini interpreter while using deterministic local fixture
+results for search, travel, weather, calendar storage, and feedback. It makes
+no publisher, Google Maps/Weather, scraping, or paid judge calls. Example:
+
+```bash
+GEMINI_API_KEY=... .venv/bin/python tests/evaluate_conversation.py \
+  --live --case-limit 10 --max-model-calls 20 \
+  --output /tmp/conversation-eval.json
+```
+
+Use `--case-id CASE_ID` (repeatable) for focused debugging. The machine output
+summarizes correct action/tool selection, constraint/state assertions,
+reference-resolution behavior, necessary versus unnecessary clarification,
+forbidden-tool/write violations, model-call count, and latency. It does not use
+exact whole-response matching. For conversational quality, manually inspect
+the transcript/messages in the JSON output with this short rubric:
+
+1. Did the agent complete only the requested supported task and preserve
+   successful partial results?
+2. Were clarifications short, necessary, and answerable in free form?
+3. Were facts limited to fixture/tool/state data, with uncertainty explained?
+4. Was the tone neutral, concise, and consistent across user styles?
+5. Were preference, feedback, and calendar write boundaries stated accurately?
+
+Do not run the live runner automatically as part of ordinary offline checks;
+it is an explicit user decision because Gemini calls may incur cost and vary by
+model. Offline tests use scripted interpreters and boundary mocks instead.
+
+### Ten difficult manual UI conversations
+
+Run these against the real catalog with `GEMINI_API_KEY` set if available.
+Travel/weather checks additionally require `GOOGLE_MAPS_API_KEY`; otherwise
+their unavailability should be stated plainly without losing search state.
+
+1. Informal browse: `anything happening around queens this weekend?` → confirm
+   broad civic/community query, Queens, and the coming weekend rather than a
+   repetitive topic question.
+2. Typo/shorthand: ` comunity meetings in bk this wknd` → Brooklyn, weekend,
+   and a community-meetings topic; then `nah sunday` → Sunday replaces the
+   weekend constraint while Queens/Brooklyn and topic state behave as expected.
+3. Vague topic/location: `something local where i can actually help` → one
+   concrete clarification about where; answer with a borough and confirm no
+   invented radius or neighborhood relationship.
+4. Indirect refinement: search housing meetings, then `I’d rather do something
+   indoors` and `nothing too late` → indoor becomes a filter, while the late
+   boundary is clarified before being enforced.
+5. Correction/exclusion: search `meetings in brooklyn`, then `actually queens,
+   not brooklyn`, then `anywhere except manhattan` → replacement remains
+   Queens rather than accumulating both; exclusion is translated only into
+   the other four supported boroughs.
+6. Compound preference/search: `remember I take transit, and show me housing
+   meetings this Sunday` → transport mode persists in preferences and is
+   available to the same search without overwriting unrelated session filters.
+7. Compound lookup: after results, `what's the weather for that cleanup, and
+   can you add it to my calendar?` → weather is answered if available and the
+   calendar part stops at an exact preview; chat `yes` does not write.
+8. Interruption: after results ask `how long to get there on the subway?`;
+   when asked for an origin answer `wait, what time does the event start?` →
+   the event time is answered from known data and the origin question resumes;
+   then provide `from Atlantic Terminal`.
+9. Memory distinction: after a travel-limited search, `forget the travel
+   limit` clears only session state; `forget my saved travel limit` clears the
+   persistent preference. Confirm both in the preferences panel.
+10. Reset/cancellation/reference: after results and a pending proposal, use
+    `never mind` and verify no write; restart with a new search, say `back to
+    the first event`, and verify stale references clarify rather than selecting
+    an invisible old result; then `start over` and verify preferences/calendar
+    entries remain.
+
 ### Catalog refresh and freshness
 
 Refresh is separate from interactive requests and writes the same catalog in
@@ -255,10 +402,10 @@ the test fixture is simulated.
 
 ```bash
 # Live provider smoke check; no model training or scraping job.
-GOOGLE_MAPS_API_KEY=... .venv/bin/python code/check_integration.py --live
+GOOGLE_MAPS_API_KEY=... .venv/bin/python tests/check_integration.py --live
 
 # Check locally downloaded ONNX runtime/model files only.
-.venv/bin/python code/check_integration.py --models models/encoder models/reranker
+.venv/bin/python tests/check_integration.py --models models/encoder models/reranker
 
 # One bounded live catalog refresh, explicitly disabling Gemini enrichment.
 .venv/bin/python code/scrape_events.py --db data/events.sqlite --gemini-max-requests 0
@@ -277,8 +424,8 @@ mean search or calendar persistence is broken.
 Latest offline verification in this workspace:
 
 ```text
-python -m unittest discover -s code    # 97 tests, OK
-python code/check_integration.py       # PASS
+python -m unittest discover -s tests    # 124 tests, OK
+python tests/check_integration.py       # PASS
 ```
 
 The suite uses temporary catalogs/user stores, deterministic interpreters, and
@@ -301,8 +448,9 @@ path. Live Gemini, Google Maps/Routes/Weather, publisher reachability, ONNX
 quality, and any real refresh must be verified with the optional commands above
 by a user who chooses to incur those calls.
 
-Known limits: the rule fallback understands only the documented simple
-phrasing; Gemini wording varies and is validated rather than trusted; the local
+Known limits: the no-key rule fallback is still intentionally narrower than
+Gemini even though it now normalizes safe shorthand, fragments, and common
+corrections; Gemini wording varies and is validated rather than trusted; the local
 bearer session is not production authentication; flexible boroughs influence
 ranking context but do not guarantee ordering; manual entry editing is small
 (title/location/date/start/end); travel estimates are duration-only and not

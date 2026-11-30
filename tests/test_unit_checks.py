@@ -1,4 +1,9 @@
-"""Focused offline checks. Run python -m unittest discover -s code from the repo root."""
+"""Focused offline checks. Run python -m unittest discover -s tests from the repo root."""
+
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io

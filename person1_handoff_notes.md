@@ -52,17 +52,17 @@ The model downloader installs the ONNX weights and tokenizers for all-MiniLM-L6-
 From the project root, run the focused unit checks and the integration check:
 
 ```bash
-python -m unittest discover -s code
-python code/check_integration.py
+python -m unittest discover -s tests
+python tests/check_integration.py
 ```
 
-`code/test_unit_checks.py` covers individual behaviors such as calendar approval, Gemini cache invalidation, quota handling, and search filters. `code/check_integration.py` exercises the workflow across ingestion, search, and calendar approval using temporary databases and simulated publishers and Google responses. Both commands above run offline.
+`tests/test_unit_checks.py` covers individual behaviors such as calendar approval, Gemini cache invalidation, quota handling, and search filters. `tests/check_integration.py` exercises the workflow across ingestion, search, and calendar approval using temporary databases and simulated publishers and Google responses. Both commands above run offline.
 
 The integration script also has two optional modes. `--models` loads the real ranker against the local event catalog with simulated publisher verification. Run it after downloading models and preparing a catalog with upcoming events. `--live` makes one Google transit request and one weather request using the key configured below.
 
 ```bash
-python code/check_integration.py --models models/encoder models/reranker
-python code/check_integration.py --live
+python tests/check_integration.py --models models/encoder models/reranker
+python tests/check_integration.py --live
 ```
 
 ### Google Maps setup for live tool calls

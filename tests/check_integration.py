@@ -1,13 +1,18 @@
 """Run integration checks against temporary databases.
 
-python3 check_integration.py
-python3 check_integration.py --live
-python3 check_integration.py --models path/to/encoder path/to/cross-encoder
+python3 tests/check_integration.py
+python3 tests/check_integration.py --live
+python3 tests/check_integration.py --models path/to/encoder path/to/cross-encoder
 
 --live uses the configured Google Maps key for one route and one forecast.
 --models runs the actual hybrid ranker against the local event database.
 Pass both options to run all checks. The local event DB is opened read-only.
 """
+
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+
 
 import argparse
 from datetime import datetime, timedelta
@@ -36,7 +41,7 @@ def approved(calendar, action, **fields):
 
 def fixture_check(directory, live):
     source_dir = Path(__file__).resolve().parent
-    repo_dir = source_dir.parent if source_dir.name == "code" else source_dir
+    repo_dir = source_dir.parent if source_dir.name in {"code", "tests"} else source_dir
     assert scrape_events.DB == DB_PATH == repo_dir / "data" / "events.sqlite"
     assert USER_DB_PATH == repo_dir / "data" / "users.sqlite"
     first = (datetime.now(NY) + timedelta(hours=2)).replace(

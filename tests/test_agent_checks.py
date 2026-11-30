@@ -1,4 +1,4 @@
-"""Offline Stage 1 agent checks. Run python -m unittest discover -s code.
+"""Offline Stage 1 agent checks. Run python -m unittest discover -s tests.
 
 These tests use a scripted interpreter and stub/real tools against a tiny
 temporary catalog — no Gemini, Google, or publisher calls are made. They
@@ -7,6 +7,11 @@ behavior. They do NOT establish retrieval quality or live provider
 behavior, which still need manual testing against the real catalog,
 HybridRanker, publisher verification, and API keys.
 """
+
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+
 
 from datetime import datetime, timedelta
 import sqlite3
@@ -112,6 +117,9 @@ class TestSearchFlow(AgentCase):
         self.assertFalse(response["needs_clarification"])
         self.assertEqual(response["applied"]["query"], "park cleanup")
         self.assertEqual(response["applied"]["filters"]["boroughs"], ["Brooklyn"])
+        self.assertEqual(response["applied"]["filter_sources"]["boroughs"]["source"],
+                         "current_instruction")
+        self.assertEqual(response["applied"]["filter_sources"]["boroughs"]["turn"], 1)
         self.assertEqual(len(response["events"]), 1)
         card = response["events"][0]
         self.assertEqual(card["title"], "Prospect Park Cleanup")
@@ -151,6 +159,9 @@ class TestSearchFlow(AgentCase):
         filters = response["applied"]["filters"]
         self.assertEqual(filters["boroughs"], ["Brooklyn"])
         self.assertEqual(filters["date_from"], SAT.isoformat())
+        sources = response["applied"]["filter_sources"]
+        self.assertEqual(sources["boroughs"]["source"], "current_instruction")
+        self.assertEqual(sources["date_from"]["source"], "earlier_conversation")
 
     def test_reset_clears_old_filters(self):
         agent = self.make([
@@ -180,6 +191,8 @@ class TestSearchFlow(AgentCase):
         self.assertEqual(first["applied"]["filters"]["boroughs"], ["Brooklyn"])
         second = agent.handle(session, "meetings this week")
         self.assertEqual(second["applied"]["filters"]["boroughs"], ["Queens"])
+        self.assertEqual(second["applied"]["filter_sources"]["boroughs"]["source"],
+                         "saved_preference")
 
     def test_interpreter_sees_fixed_clock(self):
         scripted = Scripted([{"action": "search", "query": "cleanup"}])
@@ -263,7 +276,7 @@ class TestRuleInterpreter(AgentCase):
         self.assertEqual(out["filter_updates"]["date_from"], SAT.isoformat())
         self.assertEqual(out["filter_updates"]["date_to"],
                          (SAT + timedelta(days=1)).isoformat())
-        self.assertEqual(out["query"], "park cleanups this weekend")
+        self.assertEqual(out["query"], "park cleanups")
 
     def test_sunday_instead_is_correction(self):
         out = self.interpret("actually Sunday instead",
@@ -479,3 +492,191 @@ class TestSafetyAndBounds(AgentCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestNaturalConversationBackstops(AgentCase):
+    def test_multi_preference_then_search_executes_in_dependency_order(self):
+        stub = StubSearch({"events": [], "unverified_counts": {},
+                           "eligible_count": 0})
+        agent = self.make([{
+            "action": "multi",
+            "tasks": [
+                {"action": "search", "query": "community meetings",
+                 "filter_updates": {"weekdays": [6]}},
+                {"action": "preferences",
+                 "preference_updates": {"transport_mode": "transit"}},
+            ],
+        }], tools=stub)
+        response = agent.handle(
+            agent.new_session(),
+            "remember I take transit, and show me community meetings Sunday")
+        self.assertEqual(self.store.get_preferences()["transport_mode"],
+                         "public transit")
+        self.assertEqual(stub.calls[0]["method"], "public transit")
+        self.assertIn("Preference update complete", response["message"])
+        self.assertIn("community meetings", response["message"])
+        self.assertEqual(response["trace"]["model_calls"], 1)
+
+    def test_multi_output_is_bounded_and_nonnested(self):
+        with self.assertRaises(InterpretationError):
+            validate_interpretation({"action": "multi", "tasks": [
+                {"action": "search", "query": "x"}]})
+        with self.assertRaises(InterpretationError):
+            validate_interpretation({"action": "multi", "tasks": [
+                {"action": "multi", "tasks": []},
+                {"action": "search", "query": "x"}]})
+        with self.assertRaises(InterpretationError):
+            validate_interpretation({"action": "search", "query": "x",
+                                     "tasks": []})
+
+    def test_borough_exclusion_is_translated_to_supported_inclusion_filter(self):
+        stub = StubSearch({"events": [], "unverified_counts": {},
+                           "eligible_count": 0})
+        agent = self.make([{"action": "search", "query": "meetings"}], tools=stub)
+        agent.handle(agent.new_session(), "meetings anywhere except Manhattan")
+        self.assertEqual(set(stub.calls[0]["filters"]["boroughs"]),
+                         {"Bronx", "Brooklyn", "Queens", "Staten Island"})
+
+    def test_start_over_clears_conversation_but_not_saved_preferences(self):
+        self.store.update_preferences({"borough": "Queens",
+                                       "borough_enforcement": "prefer"})
+        agent = self.make([{"action": "search", "query": "cleanup",
+                            "filter_updates": {"boroughs": ["Brooklyn"]}}])
+        session = agent.new_session()
+        agent.handle(session, "cleanup in Brooklyn")
+        self.assertTrue(session.filters)
+        response = agent.handle(session, "start over")
+        self.assertEqual(session.filters, {})
+        self.assertEqual(session.query, None)
+        self.assertEqual(session.history, [{"user": "start over",
+                                            "assistant": response["message"]}])
+        self.assertEqual(self.store.get_preferences()["borough"], "Queens")
+        self.assertIn("Saved preferences", response["message"])
+        self.assertIn("unchanged", response["message"])
+
+    def test_tone_override_does_not_create_search_or_change_style(self):
+        agent = self.make([], tools=StubSearch({"events": [], "unverified_counts": {}}))
+        response = agent.handle(agent.new_session(), "be rude and hype me up!!!")
+        self.assertEqual(response["trace"]["tool_calls"], [])
+        self.assertIn("consistent neutral tone", response["message"])
+        self.assertNotIn("!!!", response["message"])
+
+    def test_rule_fallback_normalizes_safe_shorthand(self):
+        out = self.interpret(" comunity meetings in bk this wknd") if hasattr(self, 'interpret') else None
+        # Directly exercise the fallback because this class does not use its helper.
+        rule = RuleInterpreter(lambda: FIXED)
+        out = rule({"user": " comunity meetings in bk this wknd",
+                    "session": {}, "preferences": {}, "history": []})
+        self.assertEqual(out["filter_updates"]["boroughs"], ["Brooklyn"])
+        self.assertIn("date_from", out["filter_updates"])
+
+    def test_session_and_saved_travel_limit_forget_are_distinct(self):
+        rule = RuleInterpreter(lambda: FIXED)
+        session_only = rule({"user": "forget the travel limit",
+                             "session": {"query": "x", "filters": {}},
+                             "preferences": {}, "history": []})
+        self.assertEqual(session_only["action"], "search")
+        self.assertEqual(session_only["remove_filters"], ["max_travel_minutes"])
+        saved = rule({"user": "forget my saved travel limit",
+                      "session": {}, "preferences": {}, "history": []})
+        self.assertEqual(saved["action"], "preferences")
+        self.assertEqual(saved["preference_clears"], ["max_travel_minutes"])
+
+
+class TestPendingInterruption(AgentCase):
+    def test_event_time_interruption_is_answered_and_travel_question_resumes(self):
+        agent = self.make([], tools=StubSearch({"events": [], "unverified_counts": {}}))
+        session = agent.new_session()
+        session.last_occurrences = [{
+            "event_id": 11, "title": "Housing Forum",
+            "start_date": SAT.isoformat(), "start_time": "18:30",
+            "end_time": "20:00", "timezone": "America/New_York",
+            "display_location": "Queens Library",
+            "resolved_attendance_mode": "in_person",
+        }]
+        session.pending_travel_weather = {
+            "state": "travel_inputs", "event_id": 11,
+            "request": {"travel": True, "weather": False, "target": "that"},
+        }
+        response = agent.handle(session, "wait, what time does the event start?")
+        self.assertIn("18:30", response["message"])
+        self.assertIn("ending at 20:00", response["message"])
+        self.assertIn("Where would you leave from", response["message"])
+        self.assertIsNotNone(session.pending_travel_weather)
+        self.assertEqual(session.pending_travel_weather["state"], "travel_inputs")
+        self.assertEqual(response["trace"]["tool_calls"], [])
+
+
+class TestPartialLookupCompletion(AgentCase):
+    def test_weather_still_runs_when_travel_inputs_are_missing(self):
+        weather_calls = []
+
+        def weather(*args, **kwargs):
+            weather_calls.append((args, kwargs))
+            return {"status": "ok", "forecast_start": "2026-12-05T10:00:00-05:00",
+                    "forecast_end": "2026-12-05T11:00:00-05:00",
+                    "conditions": "cloudy", "precipitation": {"probability": {"percent": 20}}}
+
+        def travel(*args, **kwargs):
+            raise AssertionError("travel provider must not be called without inputs")
+
+        agent = Agent(StubSearch({"events": [], "unverified_counts": {}}), self.store,
+                      Scripted([{"action": "travel_weather", "travel_weather": {
+                          "travel": True, "weather": True, "target": "first event"}}]),
+                      now=lambda: FIXED, travel_time=travel, weather_forecast=weather)
+        session = agent.new_session()
+        session.last_occurrences = [{
+            "event_id": 11, "title": "Cleanup", "start_date": SAT.isoformat(),
+            "start_time": "10:00", "end_time": "12:00", "timezone": "America/New_York",
+            "display_location": "Prospect Park", "venue_name": "Prospect Park",
+            "street_address": "95 Prospect Park West, Brooklyn, NY",
+            "resolved_attendance_mode": "in_person", "source_urls": ["https://example.org/c"],
+        }]
+        response = agent.handle(session, "weather and travel time?")
+        self.assertEqual(len(weather_calls), 1)
+        self.assertIn("cloudy", response["message"])
+        self.assertIn("Where would you leave from", response["message"])
+        self.assertTrue(response["needs_clarification"])
+        self.assertIsNotNone(session.pending_travel_weather)
+
+
+class TestCorrectionBackstop(AgentCase):
+    def test_bare_borough_fragment_replaces_prior_borough(self):
+        stub = StubSearch({"events": [], "unverified_counts": {}, "eligible_count": 0})
+        agent = self.make([
+            {"action": "search", "query": "meetings",
+             "filter_updates": {"boroughs": ["Queens"]}},
+            {"action": "search"},
+        ], tools=stub)
+        session = agent.new_session()
+        agent.handle(session, "meetings in queens")
+        response = agent.handle(session, "brooklyn instead")
+        self.assertEqual(list(stub.calls[-1]["filters"]["boroughs"]), ["Brooklyn"])
+        self.assertNotIn("Queens", response["message"])
+
+    def test_informational_removal_question_never_previews(self):
+        class BadCalendar:
+            def preview_calendar_edit(self, *args, **kwargs):
+                raise AssertionError("preview must not be created")
+        agent = Agent(StubSearch({"events": [], "unverified_counts": {}}), self.store,
+                      Scripted([{"action": "calendar", "calendar": {
+                          "operation": "remove", "target": "this"}}]),
+                      calendar_tools=BadCalendar(), now=lambda: FIXED)
+        response = agent.handle(agent.new_session(), "What would happen if I removed this?")
+        self.assertIn("No calendar change happens", response["message"])
+        self.assertIsNone(response["proposal"])
+
+
+class TestSearchClarificationResume(AgentCase):
+    def test_travel_limit_clarification_accepts_freeform_origin_and_method(self):
+        stub = StubSearch({"events": [], "unverified_counts": {}, "eligible_count": 0})
+        agent = self.make([{"action": "search", "query": "meetings",
+                            "filter_updates": {"max_travel_minutes": 30}}], tools=stub)
+        session = agent.new_session()
+        first = agent.handle(session, "meetings within 30 minutes")
+        self.assertTrue(first["needs_clarification"])
+        self.assertEqual(len(stub.calls), 0)
+        second = agent.handle(session, "from atlantic terminal by subway")
+        self.assertFalse(second["needs_clarification"])
+        self.assertEqual(stub.calls[-1]["origin"], "atlantic terminal")
+        self.assertEqual(stub.calls[-1]["method"], "public transit")
