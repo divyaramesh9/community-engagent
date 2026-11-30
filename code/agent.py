@@ -1351,13 +1351,16 @@ class Agent:
             )
             or re.search(r"\bcitywide\b", query.casefold())
         )
+        soft_applied = None
         if (soft_borough and not filters.get("boroughs") and not session.citywide
                 and not query_mentions_borough and not query_requests_citywide):
-            query = f"{query} in {soft_borough}" if query else ""
-        return query, filters, travel
+            if query:
+                query = f"{query} in {soft_borough}"
+                soft_applied = soft_borough
+        return query, filters, travel, soft_applied
 
     def _search(self, session, trace):
-        query, filters, travel = self._effective(session)
+        query, filters, travel, soft_borough = self._effective(session)
         if not query.strip():
             question = ("What kind of civic or community activity are you "
                         "interested in — for example park cleanups, community "
@@ -1436,7 +1439,11 @@ class Agent:
             session.selected_occurrence_id = None
         session.last_occurrences = flatten_occurrences(cards)
         offer = _relaxation_offer(filters, result)
-        message = self._result_message(query, filters, result, offer)
+        display_query = query
+        if soft_borough and query.endswith(f" in {soft_borough}"):
+            display_query = query[: -len(f" in {soft_borough}")]
+        message = self._result_message(display_query, filters, result, offer,
+                                       soft_borough=soft_borough)
         if offer:
             session.pending_relaxation = {"updates": offer["updates"],
                                           "question": offer["question"]}
@@ -2774,7 +2781,7 @@ class Agent:
 
     # -- messaging ---------------------------------------------------------
 
-    def _result_message(self, query, filters, result, offer):
+    def _result_message(self, query, filters, result, offer, soft_borough=None):
         events = result.get("events") or []
         scope = _filters_text(filters)
         where = f" {scope}" if scope else ""
@@ -2785,6 +2792,10 @@ class Agent:
         else:
             message = (f"I couldn't find qualifying options for “{query}”"
                        f"{where} in this search.")
+        if soft_borough:
+            message += (f" Results are ranked to favor {soft_borough} (a "
+                        "flexible preference, not a hard filter), so matches "
+                        "from other boroughs can appear.")
         notes = _diagnostic_notes(
             result, exclude={offer["diagnostic"]} if offer and offer.get("diagnostic") else ())
         if notes:
@@ -2795,8 +2806,9 @@ class Agent:
         if offer:
             message += " " + offer["question"]
         elif not events:
-            message += (" Want me to relax one of your requirements "
-                        "(date, borough, attendance, travel, or setting)?")
+            message += (" You can ask me to relax a specific requirement — "
+                        "for example “relax the borough requirement” — "
+                        "for date, time, borough, attendance, travel, or setting.")
         return message
 
     @staticmethod

@@ -184,6 +184,17 @@ Rules:
   setting=outdoor; "prefer outdoors" goes in soft instead.
 - "include unknown setting"-style acceptance sets
   include_unknown_setting=true while keeping setting.
+- When the user asks to relax, drop, remove, or ignore a requirement
+  (for example "relax the borough requirement" or "drop the date filter"),
+  keep action="search" with reset=false, name the constraint in
+  remove_filters, and do NOT re-add it to filter_updates in this turn, even
+  when the session state or query text still mentions it — the explicit
+  relaxation request wins. Map wording to filter names: borough → boroughs;
+  location → location; date/when → date_from, date_to, weekdays; time of
+  day → start_time_from, start_time_to; attendance/online/in-person →
+  attendance_mode; travel time/commute → max_travel_minutes;
+  indoor/outdoor/setting → setting; weather/rain →
+  max_precipitation_probability.
 - Calendar requests produce action="calendar" and a proposal object. The
   backend—not you—resolves references and creates an approval preview. Never
   claim the calendar changed; a chat message such as "yes" is not approval.
@@ -222,7 +233,13 @@ Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": 
 Correct output {"action": "search", "reset": true, "query": "civic and community events", "filter_updates": {"boroughs": ["Bronx"], "date_from": "2026-12-07", "date_to": "2026-12-13"}}
 
 Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": null, "filters": {}}, "preferences": {"borough": "Manhattan", "borough_enforcement": "prefer"}, "user": "voter registration or campaigning events across all five boroughs next month"}
-Correct output {"action": "search", "reset": false, "query": "voter registration or campaigning events", "filter_updates": {"date_from": "2026-12-01", "date_to": "2026-12-31"}}"""
+Correct output {"action": "search", "reset": false, "query": "voter registration or campaigning events", "filter_updates": {"date_from": "2026-12-01", "date_to": "2026-12-31"}}
+
+Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": "town halls in Manhattan", "filters": {"boroughs": ["Manhattan"], "date_from": "2026-11-30", "date_to": "2026-12-06"}}, "user": "relax the borough requirement"}
+Correct output {"action": "search", "reset": false, "remove_filters": ["boroughs"]}
+
+Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": "park cleanups", "filters": {"setting": "outdoor", "date_from": "2026-11-30", "date_to": "2026-12-06"}}, "user": "actually, drop the date restriction"}
+Correct output {"action": "search", "reset": false, "remove_filters": ["date_from", "date_to", "weekdays"]}"""
 
 
 class GeminiInterpreter:
@@ -332,6 +349,9 @@ class RuleInterpreter:
         calendar_intent = self._calendar_intent(text, lower)
         if calendar_intent:
             return calendar_intent
+        relaxation = self._relaxation_intent(lower)
+        if relaxation:
+            return relaxation
         preference_intent = self._preference_intent(text, lower)
         if preference_intent:
             return preference_intent
@@ -434,7 +454,7 @@ class RuleInterpreter:
             update["avoid_calendar_conflicts"] = True
 
         is_filter_only = update and not re.search(
-            r"\b(?:clean|volunteer|park|meetings?|board|hearing|town hall|"
+            r"\b(?:clean|volunteer|park|meetings?|board|hearing|town halls?|"
             r"workshop|tutor|pantry|food|garden|plant|protest|rally|civic|"
             r"orient|train|help|serve|senior|mutual aid|library|river|"
             r"trail|beach|steward|voter|registration|campaign(?:ing)?)\b", lower)
@@ -461,6 +481,42 @@ class RuleInterpreter:
             out["clarify"] = ("What kind of activity should I look for "
                               "with those requirements?")
         return out
+
+    def _relaxation_intent(self, lower):
+        """Recognize explicit requests to relax, drop, or remove a requirement.
+
+        These are search refinements, never new topics: the named constraint
+        goes in remove_filters while the rest of the session is preserved.
+        """
+        session_verb = re.search(r"\b(?:relax|drop|ignore|lift|loosen|broaden)\b", lower)
+        requirement_noun = re.search(r"\b(?:requirement|filter|restriction|constraint)s?\b", lower)
+        if not (session_verb or (requirement_noun and re.search(r"\b(?:forget|remove|clear)\b", lower))):
+            return None
+        remove = set()
+        if re.search(r"\bboroughs?\b", lower):
+            remove.add("boroughs")
+        if re.search(r"\blocation\b", lower):
+            remove.add("location")
+        if re.search(r"\b(?:date|day|when|weekday)s?\b", lower):
+            remove.update(("date_from", "date_to", "weekdays"))
+        if re.search(r"\btravel\b|\bcommute\b", lower):
+            remove.add("max_travel_minutes")
+        elif re.search(r"\btime\b", lower):
+            remove.update(("start_time_from", "start_time_to"))
+        if re.search(r"\battendance\b|\bonline\b|\bin person\b|\bremote\b|\bvirtual\b", lower):
+            remove.add("attendance_mode")
+        if re.search(r"\bsetting\b|\bindoors?\b|\boutdoors?\b", lower):
+            remove.update(("setting", "include_unknown_setting"))
+        if re.search(r"\bweather\b|\brain\b|\bprecipitation\b", lower):
+            remove.add("max_precipitation_probability")
+        if re.search(r"\bcalendar conflicts?\b", lower):
+            remove.add("avoid_calendar_conflicts")
+        if not remove:
+            return {"action": "message",
+                    "message": "Which requirement should I relax — date, time, "
+                               "borough, attendance, travel, or setting?"}
+        return {"action": "search", "reset": False, "filter_updates": {},
+                "remove_filters": sorted(remove)}
 
     def _travel_weather_intent(self, text, lower, session):
         """Recognize standalone travel/weather follow-ups offline.

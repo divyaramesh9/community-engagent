@@ -67,8 +67,12 @@ class EventSearchTools:
         and start_time_to. Boroughs are a list.
         The result includes eligible events, their shift options, and counts
         of records excluded because a hard filter could not be verified.
-        For a travel limit, supply an origin and a travel method. Routes use
-        the current departure by default. For a weather limit, set
+        For a travel limit, supply an origin and a travel method. Whenever an
+        origin and method are supplied, each result also includes
+        travel_minutes — the estimated trip time to arrive by the event's
+        start time (transit uses the arrival target; driving is traffic-aware
+        around that time). Routes use the current departure by default. For a
+        weather limit, set
         max_precipitation_probability (0–100) for the event's start hour.
         Leave setting unset unless the user requests an indoor/outdoor filter.
         With user approval, include_unknown_setting=True also allows shifts
@@ -117,15 +121,14 @@ class EventSearchTools:
         if "avoid_calendar_conflicts" in options and type(options["avoid_calendar_conflicts"]) is not bool:
             raise ValueError("avoid_calendar_conflicts must be a boolean")
         travel_time = self.travel_time
-        if options.get("max_travel_minutes") is not None and travel_time is None:
-            if origin is not None and method is not None:
-                origin = location_text(origin, "origin")
-                method = travel_method(method)
-                if departure_time is not None:
-                    departure = parse_time(departure_time, "departure_time")
-                    if method == "car" and departure < utc_now():
-                        raise ValueError("car departure_time must be in the future")
-                travel_time = event_travel_time(origin, method, departure_time)
+        if travel_time is None and origin is not None and method is not None:
+            origin = location_text(origin, "origin")
+            method = travel_method(method)
+            if departure_time is not None:
+                departure = parse_time(departure_time, "departure_time")
+                if method == "car" and departure < utc_now():
+                    raise ValueError("car departure_time must be in the future")
+            travel_time = event_travel_time(origin, method, departure_time)
         ranking_query = "" if query.strip().casefold() == BROWSE_ALL_QUERY else query
         return asdict(search_events(
             ranking_query, EventFilters(**options), limit=min(limit, 8),
@@ -283,16 +286,51 @@ def event_location(event):
 
 
 def event_travel_time(origin, method, departure_time):
+    explicit = parse_time(departure_time, "departure_time") if departure_time else None
+
+    def reference(event):
+        """Per-event timing anchor: the trip should arrive by the event start.
+
+        Transit queries use the event start as the arrival target; driving
+        uses it as a traffic-aware departure approximation; walk/bike are
+        time-independent. Falls back to depart-now when the start is unknown
+        or already past."""
+        if explicit is not None:
+            return explicit.isoformat(), "departure"
+        if method in {"walk", "bike"}:
+            return None, None
+        start_date, start_time = event.get("start_date"), event.get("start_time")
+        if not start_date or not start_time:
+            return None, None
+        try:
+            start = datetime.fromisoformat(f"{start_date}T{start_time}")
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=ZoneInfo(event["timezone"]))
+        except (ValueError, KeyError, ZoneInfoNotFoundError):
+            return None, None
+        if start.astimezone(timezone.utc) < utc_now():
+            return None, None
+        if method == "public transit":
+            return start.isoformat(), "arrival"
+        return start.isoformat(), "departure"
+
     @lru_cache(maxsize=None)
-    def lookup(destination):
-        route = get_travel_time(origin, destination, method, departure_time=departure_time)
+    def lookup(destination, reference_iso, kind):
+        route = get_travel_time(
+            origin, destination, method,
+            departure_time=reference_iso if kind == "departure" else None,
+            arrival_time=reference_iso if kind == "arrival" else None,
+        )
         if route.get("status") == "no_route":
             raise NoRoute()
         return route["duration_minutes"]
 
     def minutes(event):
         destination = event_location(event)
-        return lookup(destination) if destination else None
+        if not destination:
+            return None
+        reference_iso, kind = reference(event)
+        return lookup(destination, reference_iso, kind)
 
     return minutes
 
@@ -326,14 +364,22 @@ def event_precipitation_probability():
 
 def get_travel_time(
     origin: str, destination: str, method: str, *, departure_time: str | None = None,
+    arrival_time: str | None = None,
 ) -> dict:
-    """Estimate travel duration in minutes. An optional offset-aware time is a departure."""
+    """Estimate travel duration in minutes. Optional offset-aware times are a
+    departure or, for public transit only, an arrival target."""
     origin = location_text(origin, "origin")
     destination = location_text(destination, "destination")
     method = travel_method(method)
     mode = TRAVEL_MODES[method]
+    if departure_time is not None and arrival_time is not None:
+        raise ValueError("departure_time and arrival_time are mutually exclusive")
     departure = parse_time(departure_time, "departure_time") if departure_time is not None else None
+    arrival = parse_time(arrival_time, "arrival_time") if arrival_time is not None else None
     use_departure = departure is not None and mode in {"DRIVE", "TRANSIT"}
+    use_arrival = arrival is not None and mode == "TRANSIT"
+    if arrival is not None and mode != "TRANSIT":
+        raise ValueError("arrival_time is only supported for public transit")
     if departure is not None and mode == "DRIVE" and departure < utc_now():
         raise ValueError("car departure_time must be in the future")
 
@@ -346,6 +392,8 @@ def get_travel_time(
         body["routingPreference"] = "TRAFFIC_AWARE"
     if use_departure:
         body["departureTime"] = departure.astimezone(timezone.utc).isoformat()
+    if use_arrival:
+        body["arrivalTime"] = arrival.astimezone(timezone.utc).isoformat()
     response = request_json(
         "https://routes.googleapis.com/directions/v2:computeRoutes",
         headers={
@@ -360,9 +408,11 @@ def get_travel_time(
         "method": method,
         "departure_time_used": use_departure,
         "requested_departure_time": departure_time,
-        "timing": "requested_departure" if use_departure else (
-            "time_independent" if mode in {"WALK", "BICYCLE"} else "depart_now"
-        ),
+        "requested_arrival_time": arrival_time,
+        "timing": ("requested_departure" if use_departure else
+                   "requested_arrival" if use_arrival else (
+                       "time_independent" if mode in {"WALK", "BICYCLE"} else "depart_now"
+                   )),
     }
     routes = response.get("routes", [])
     if not isinstance(routes, list) or (routes and not isinstance(routes[0], dict)):

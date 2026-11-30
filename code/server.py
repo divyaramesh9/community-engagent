@@ -185,7 +185,8 @@ function occurrenceRow(o, parent, occurrencePosition) {
   const od = document.createElement('div'); od.className = 'occ';
   od.textContent = '↳ row ' + occurrencePosition + ': ' + when(o) + ' — ' +
     (o.display_location || parent.display_location || 'Location not published') +
-    ' (' + (o.setting_label || parent.setting_label || 'setting unverified') + ') ';
+    ' (' + (o.setting_label || parent.setting_label || 'setting unverified') + ') ' +
+    (o.travel_minutes == null ? '' : '· travel ≈ ' + Math.round(o.travel_minutes) + ' min ');
   od.appendChild(links(o.source_urls && o.source_urls.length ? o.source_urls : parent.source_urls));
   if (o.registration_url || parent.registration_url) {
     od.appendChild(externalLink(o.registration_url || parent.registration_url, 'register')); }

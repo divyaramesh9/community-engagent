@@ -462,14 +462,18 @@ def search_events(
                 if probability > max_precipitation:
                     return None
                 event["precipitation_probability"] = probability
-            if maximum is not None:
-                if minutes is None and travel_time is not None:
-                    try:
-                        minutes = provider_check("travel", travel_time, event)
-                    except NoRoute:
+            if minutes is None and travel_time is not None:
+                try:
+                    minutes = provider_check("travel", travel_time, event)
+                except NoRoute:
+                    if maximum is not None:
                         no_routes += 1
                         return None
-                if minutes is None or not isfinite(minutes) or minutes < 0:
+                    minutes = None
+                if minutes is not None and (not isfinite(minutes) or minutes < 0):
+                    minutes = None
+            if maximum is not None:
+                if minutes is None:
                     unknown["travel_time"] += 1
                     return None
                 if minutes > maximum:

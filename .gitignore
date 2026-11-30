@@ -21,3 +21,4 @@ models/**/*.part
 secrets/
 credentials*.json
 service-account*.json
+.vscode/

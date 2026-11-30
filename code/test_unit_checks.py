@@ -395,6 +395,36 @@ class Regression(unittest.TestCase):
             result = self.tool.search_events("", **args)
         self.assertEqual((result["events"], result["provider_errors"], result["no_route_count"]), ([], [], 2))
 
+    def test_travel_minutes_displayed_without_a_cap(self):
+        self.add()
+        with patch.object(tools, "get_travel_time", return_value={"duration_minutes": 22}) as route:
+            result = self.tool.search_events("", origin="Bryant Park", method="public transit")
+        self.assertEqual([e["travel_minutes"] for e in result["events"]], [22])
+        # Transit anchors on the event start as the arrival target.
+        _, kwargs = route.call_args
+        self.assertIsNone(kwargs.get("departure_time"))
+        self.assertTrue(kwargs["arrival_time"].startswith(f"{self.day}T10:00"))
+
+        with patch.object(tools, "get_travel_time", return_value={"duration_minutes": 22}) as route:
+            self.tool.search_events("", origin="Bryant Park", method="car")
+        _, kwargs = route.call_args
+        self.assertIsNone(kwargs.get("arrival_time"))
+        self.assertTrue(kwargs["departure_time"].startswith(f"{self.day}T10:00"))
+
+        with patch.object(tools, "get_travel_time", return_value={"duration_minutes": 22}) as route:
+            self.tool.search_events("", origin="Bryant Park", method="walk")
+        _, kwargs = route.call_args
+        self.assertIsNone(kwargs.get("arrival_time"))
+        self.assertIsNone(kwargs.get("departure_time"))
+
+    def test_no_route_without_a_cap_keeps_the_event(self):
+        self.add()
+        with patch.object(tools, "get_travel_time", return_value={"status": "no_route", "duration_minutes": None}):
+            result = self.tool.search_events("", origin="Bryant Park", method="public transit")
+        self.assertEqual(len(result["events"]), 1)
+        self.assertIsNone(result["events"][0]["travel_minutes"])
+        self.assertEqual(result.get("no_route_count", 0), 0)
+
     def test_broader_metadata(self):
         fixtures = [
             ("Restoration Volunteer Day", "Forest Park", "Queens", "in_person", "outdoor"),
