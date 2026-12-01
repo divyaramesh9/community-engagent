@@ -1,0 +1,453 @@
+"""Conversational calendar-proposal workflow for the agent.
+
+Every path in this module stops at an exact backend preview. Approval tokens
+and mutation commits remain outside the model/tool boundary and are handled by
+the trusted server confirmation endpoint.
+"""
+
+from datetime import date, datetime, time, timedelta
+import re
+import time as time_module
+from zoneinfo import ZoneInfo
+
+from conversation_text import (_explicit_entry_number,
+                               _explicit_id_resolution,
+                               _filter_reference_times, _position_resolution)
+from event_retrieval import NY
+from style_policy import CHAT_APPROVAL_MESSAGE
+
+
+class CalendarWorkflow:
+    """Calendar-preview behavior for Agent; it relies on the host for shared resolution."""
+
+    def _handle_calendar(self, session, calendar, trace):
+        if self.calendar_tools is None:
+            return self._reply(
+                "Calendar proposals are not configured in this run.",
+                trace=trace, error=True)
+        operation = calendar["operation"]
+        if operation == "add_event":
+            return self._propose_event_add(session, calendar, trace)
+        if operation == "add_busy":
+            return self._propose_busy(session, calendar, trace)
+        if operation == "edit":
+            return self._propose_entry_edit(session, calendar, trace)
+        return self._propose_entry_remove(session, calendar, trace)
+
+    def _answer_pending_calendar(self, session, text, trace):
+        lower = " ".join(text.casefold().split())
+        pending = session.pending_calendar
+        if re.fullmatch(r"(?:cancel|never mind|stop)[.!]?", lower) and (pending or session.pending_preview):
+            preview = session.pending_preview or {}
+            if preview.get("preview_id") and self.calendar_tools is not None:
+                self.calendar_tools.cancel_calendar_preview(preview["preview_id"])
+            session.pending_calendar = None
+            session.pending_preview = None
+            return self._reply("Cancelled. Your calendar is unchanged.",
+                               trace=trace)
+        if pending is None:
+            if (session.pending_preview and not session.pending_relaxation
+                    and re.fullmatch(r"(?:yes|yeah|yep|ok(?:ay)?|sure|confirm)[.!]?", lower)):
+                return self._reply(CHAT_APPROVAL_MESSAGE,
+                                   trace=trace, needs_clarification=True)
+            return None
+
+        state = pending.get("state")
+        if state == "choose_event":
+            allowed = set(pending.get("candidate_ids") or [])
+            pool = [item for item in session.last_occurrences
+                    if item.get("event_id") in allowed]
+            occurrence, matches = self._resolve_occurrence(
+                session, {"target": text}, candidates=pool)
+            if occurrence is None:
+                if matches:
+                    pending["candidate_ids"] = [item["event_id"] for item in matches]
+                    session.pending_calendar = pending
+                    choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
+                    return self._reply(
+                        "That still matches multiple shifts. Reply with a more "
+                        f"specific title, day/time, or position. Options: {choices}",
+                        trace=trace, needs_clarification=True)
+                return self._reply(
+                    "That still doesn't match the shifts I asked about. Use "
+                    "one of the offered titles, days/times, or positions, or say cancel.",
+                    trace=trace, needs_clarification=True)
+            session.pending_calendar = None
+            calendar = dict(pending.get("calendar") or {})
+            calendar["event_id"] = occurrence["event_id"]
+            calendar.pop("target", None)
+            if pending.get("kind") == "feedback":
+                return self._handle_feedback(session, calendar, trace)
+            return self._propose_event_add(session, calendar, trace)
+
+        if state == "choose_entry":
+            allowed = set(pending.get("candidate_ids") or [])
+            pool = [entry for entry in self.store.list_calendar_entries()
+                    if entry.get("entry_id") in allowed]
+            entry, matches = self._resolve_entry({"target": text}, entries=pool)
+            if entry is None:
+                if matches:
+                    pending["candidate_ids"] = [item["entry_id"] for item in matches]
+                    session.pending_calendar = pending
+                    return self._reply(
+                        f"That still matches {len(matches)} saved calendar entries. "
+                        "Reply with a more specific title, day/time, or chronological position.",
+                        trace=trace, needs_clarification=True)
+                return self._reply(
+                    "That still doesn't match the saved calendar entries I asked "
+                    "about. Reply more specifically or say cancel.",
+                    trace=trace, needs_clarification=True)
+            session.pending_calendar = None
+            calendar = dict(pending.get("calendar") or {})
+            calendar["entry_id"] = entry["entry_id"]
+            calendar.pop("target", None)
+            if calendar.get("operation") == "remove":
+                return self._propose_entry_remove(session, calendar, trace)
+            return self._propose_entry_edit(session, calendar, trace)
+
+        if state == "need_end_time":
+            fields = dict(pending.get("fields") or {})
+            try:
+                start = datetime.fromisoformat(fields["starts_at"])
+            except (KeyError, ValueError):
+                session.pending_calendar = None
+                return self._reply("That proposal became invalid. Please start again.",
+                                   trace=trace, error=True)
+            end = self._end_time_answer(text, start)
+            if end is None:
+                if re.search(r"\d|noon|midnight", text, re.I):
+                    return self._reply(
+                        "I couldn't use that as a concrete end time. "
+                        "Reply with a valid time such as “5 pm” or “17:30”, "
+                        "a duration such as “2 hours”, or say cancel.",
+                        trace=trace, needs_clarification=True)
+                return None
+            if end <= start:
+                return self._reply(
+                    "That end time is not after the start. Give me a "
+                    "concrete later end time, for example “5 pm”.",
+                    trace=trace, needs_clarification=True)
+            session.pending_calendar = None
+            fields["ends_at"] = end.isoformat()
+            return self._preview(session, trace, pending.get("action", "add"), **fields)
+        return None
+
+    def _end_time_answer(self, text, start):
+        lower = " ".join(text.casefold().replace(".", "").split())
+        duration = re.fullmatch(r"(?:for\s+)?(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m)[.!]?", lower)
+        if duration:
+            amount = float(duration.group(1))
+            unit = duration.group(2)
+            delta = (timedelta(hours=amount) if unit.startswith("h")
+                     else timedelta(minutes=amount))
+            return start + delta
+        clock24 = re.fullmatch(r"(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)[.!]?", lower)
+        if clock24:
+            return start.replace(hour=int(clock24.group(1)), minute=int(clock24.group(2)),
+                                 second=0, microsecond=0)
+        match = re.search(r"\b(?:at\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)|noon|midnight)\b[.!]?", lower)
+        if not match:
+            return None
+        value = match.group(1).replace(" ", "")
+        if value == "noon":
+            hour, minute = 12, 0
+        elif value == "midnight":
+            hour, minute = 0, 0
+        else:
+            clock = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?(am|pm)", value)
+            if not clock:
+                return None
+            hour, minute = int(clock.group(1)), int(clock.group(2) or 0)
+            if minute > 59 or not 1 <= hour <= 12:
+                return None
+            if clock.group(3) == "pm" and hour != 12:
+                hour += 12
+            if clock.group(3) == "am" and hour == 12:
+                hour = 0
+        return start.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+    def _local_interval(self, day, start_time, end_time, zone):
+        try:
+            start = datetime.combine(date.fromisoformat(day), time.fromisoformat(start_time), tzinfo=zone)
+            end = datetime.combine(date.fromisoformat(day), time.fromisoformat(end_time), tzinfo=zone)
+        except (TypeError, ValueError) as error:
+            raise ValueError("calendar dates and times must be valid") from error
+        if end <= start:
+            raise ValueError("the end time must be after the start time")
+        return start.isoformat(), end.isoformat()
+
+    def _preview(self, session, trace, action, *, entry_id=None,
+                 conflict_interval=None, **fields):
+        conflict = None
+        starts_at, ends_at = conflict_interval or (fields.get("starts_at"), fields.get("ends_at"))
+        if action != "remove" and starts_at and ends_at:
+            call = {"name": "check_calendar_conflict", "status": "ok"}
+            trace["tool_calls"].append(call)
+            started = time_module.monotonic()
+            try:
+                conflict = self.calendar_tools.check_calendar_conflict(
+                    starts_at, ends_at, exclude_entry_id=entry_id if action == "edit" else None,
+                )["has_conflict"]
+            except Exception:
+                call["status"] = "error"
+                call["detail"] = "availability_unverified"
+                conflict = None
+            finally:
+                call["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
+        call = {"name": "preview_calendar_edit", "status": "ok"}
+        trace["tool_calls"].append(call)
+        started = time_module.monotonic()
+        try:
+            proposal = self.calendar_tools.preview_calendar_edit(
+                action, entry_id=entry_id, **fields)
+        except (ValueError, PermissionError) as error:
+            call["status"] = "error"
+            call["detail"] = "invalid_or_rejected"
+            return self._reply(f"I couldn't prepare that calendar change: {error}",
+                               trace=trace, error=True)
+        finally:
+            call["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
+        preview_id = proposal["preview_id"]
+        old_preview = (session.pending_preview or {}).get("preview_id")
+        if old_preview and old_preview != preview_id:
+            self.calendar_tools.cancel_calendar_preview(old_preview)
+        session.pending_preview = {"preview_id": preview_id, "action": action}
+        if conflict is True:
+            warning = " Warning: this overlaps an existing calendar entry."
+        elif conflict is None and action != "remove":
+            warning = " I could not verify calendar availability; I am not treating it as free."
+        else:
+            warning = ""
+        message = ("I prepared an exact calendar-change preview. Review it in "
+                   "the preview panel, then use Confirm or Cancel there. "
+                   "Typing “yes” in chat will not change your calendar." + warning)
+        return self._reply(
+            message, trace=trace,
+            proposal={"status": "approval_required", "preview_id": preview_id,
+                      "action": action, "conflict": conflict},
+        )
+
+    def _propose_event_add(self, session, calendar, trace):
+        if not session.last_occurrences:
+            return self._reply(
+                "Search first and choose a specific shift; I don't "
+                "have a verified event occurrence to add yet.",
+                trace=trace, needs_clarification=True)
+        occurrence, matches = self._resolve_occurrence(session, calendar)
+        if occurrence is None:
+            if matches:
+                session.pending_calendar = {
+                    "state": "choose_event", "calendar": calendar,
+                    "candidate_ids": [item["event_id"] for item in matches],
+                }
+                choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
+                return self._reply(
+                    "Which exact shift should I use? Reply with its "
+                    "title, day, time, or position in the list. Options: "
+                    f"{choices}",
+                    trace=trace, needs_clarification=True)
+            return self._reply(
+                "I couldn't match that to a shift in the current "
+                "results. Use a visible title, day/time, or list position, or search again.",
+                trace=trace, needs_clarification=True)
+
+        session.selected_occurrence_id = occurrence["event_id"]
+        if not occurrence.get("start_date") or not occurrence.get("start_time"):
+            return self._reply(
+                "That shift does not publish a usable start date/time. "
+                "I won't invent one; check the publisher link or choose another shift.",
+                trace=trace, needs_clarification=True)
+        source_urls = occurrence.get("source_urls") or []
+        if not source_urls:
+            return self._reply(
+                "That shift has no verified publisher link in the "
+                "current results, so I won't prepare a calendar entry for it.",
+                trace=trace, needs_clarification=True)
+        try:
+            zone = ZoneInfo(occurrence.get("timezone") or "America/New_York")
+            start = datetime.combine(
+                date.fromisoformat(occurrence["start_date"]),
+                time.fromisoformat(occurrence["start_time"]), tzinfo=zone)
+        except ValueError as error:
+            return self._reply(f"I couldn't validate that shift time: {error}",
+                               trace=trace, error=True)
+        location = occurrence.get("display_location")
+        if location == "Location not published":
+            location = None
+        fields = {
+            "title": occurrence.get("title") or "Civic event",
+            "location": location,
+            "starts_at": start.isoformat(),
+            "event_id": occurrence["event_id"],
+            "source_url": source_urls[0],
+        }
+        def ask_for_end_time(message):
+            session.pending_calendar = {
+                "state": "need_end_time", "action": "add", "fields": fields,
+            }
+            return self._reply(message, trace=trace,
+                               needs_clarification=True)
+
+        if not occurrence.get("end_time"):
+            return ask_for_end_time(
+                "That shift doesn't publish an end time. What concrete "
+                "end time should I use (for example “5 pm”), or say cancel?")
+        end_day = occurrence.get("end_date") or occurrence["start_date"]
+        try:
+            end = datetime.combine(
+                date.fromisoformat(end_day),
+                time.fromisoformat(occurrence["end_time"]), tzinfo=zone)
+        except ValueError:
+            return ask_for_end_time(
+                "That shift's published end time is invalid or missing. "
+                "What concrete end time should I use?")
+        if end <= start:
+            return ask_for_end_time(
+                "That shift's published end time is not after its start. "
+                "What concrete end time should I use instead?")
+        fields["ends_at"] = end.isoformat()
+        return self._preview(session, trace, "add", **fields)
+
+    def _propose_busy(self, session, calendar, trace):
+        missing = [name for name in ("date", "start_time", "end_time") if not calendar.get(name)]
+        if missing:
+            return self._reply(
+                "To block time I need the date plus a concrete start "
+                "and end time, for example “block tomorrow from 2 to 4 pm”.",
+                trace=trace, needs_clarification=True)
+        try:
+            starts_at, ends_at = self._local_interval(
+                calendar["date"], calendar["start_time"], calendar["end_time"], NY)
+        except ValueError as error:
+            return self._reply(str(error), trace=trace,
+                               needs_clarification=True)
+        fields = {
+            "title": calendar.get("title") or "Busy",
+            "location": calendar.get("location"),
+            "starts_at": starts_at,
+            "ends_at": ends_at,
+        }
+        return self._preview(session, trace, "add", **fields)
+
+    def _resolve_entry(self, calendar, *, entries=None):
+        entries = list(self.store.list_calendar_entries() if entries is None else entries)
+        target = (calendar.get("target") or "").strip()
+        lower = " ".join(target.casefold().replace(".", "").split())
+        explicit = _explicit_id_resolution(
+            entries, target, calendar.get("entry_id"),
+            _explicit_entry_number, "entry_id")
+        if explicit is not None:
+            return explicit
+
+        def local_start(entry):
+            try:
+                return datetime.fromisoformat(entry["starts_at"]).astimezone(NY)
+            except (KeyError, TypeError, ValueError):
+                return None
+
+        def entry_weekday(entry):
+            start = local_start(entry)
+            return start.weekday() if start else None
+
+        def entry_day(entry):
+            start = local_start(entry)
+            return start.date().isoformat() if start else None
+
+        def entry_time(entry):
+            start = local_start(entry)
+            return start.strftime("%H:%M") if start else ""
+
+        filtered, _generic = _filter_reference_times(
+            entries, lower,
+            weekday=entry_weekday,
+            day=entry_day,
+            start_time=entry_time,
+        )
+
+        positioned = _position_resolution(filtered, lower)
+        if positioned is not None:
+            return positioned
+
+        selected, reference_matches = self._reference_match(
+            target, filtered,
+            lambda entry: {"title": entry.get("title"),
+                           "display_location": entry.get("location")})
+        if reference_matches is not None:
+            return selected, reference_matches
+        if len(entries) == 1:
+            return entries[0], entries
+        return (filtered[0] if len(filtered) == 1 else None), filtered
+
+    def _resolve_entry_or_ask(self, session, calendar, trace):
+        entry, matches = self._resolve_entry(calendar)
+        if entry is not None:
+            return entry, None
+        if matches:
+            session.pending_calendar = {
+                "state": "choose_entry", "calendar": calendar,
+                "candidate_ids": [item["entry_id"] for item in matches],
+            }
+            # Don't echo private titles/times back into model-visible history.
+            # The local trusted calendar panel is the place to inspect them.
+            count = len(matches)
+            return None, self._reply(
+                "That matches multiple saved calendar entries. Reply "
+                "with the title, day/time, or chronological position you mean "
+                f"({count} matches).",
+                trace=trace, needs_clarification=True)
+        return None, self._reply(
+            "I couldn't match that to a saved calendar entry. Use "
+            "its title, day/time, or chronological position.",
+            trace=trace, needs_clarification=True)
+
+    def _propose_entry_edit(self, session, calendar, trace):
+        entry, response = self._resolve_entry_or_ask(session, calendar, trace)
+        if response is not None:
+            return response
+        changes = dict(calendar.get("changes") or {})
+        if not changes:
+            return self._reply(
+                "What should change about that calendar entry — its "
+                "title, location, date, start time, or end time?",
+                trace=trace, needs_clarification=True)
+        fields = {}
+        for key in ("title", "location"):
+            if key in changes:
+                fields[key] = changes[key]
+        if {"date", "start_time", "end_time"} & set(changes):
+            old_start = datetime.fromisoformat(entry["starts_at"]).astimezone(NY)
+            old_end = datetime.fromisoformat(entry["ends_at"]).astimezone(NY)
+            duration = old_end - old_start
+            day = date.fromisoformat(changes.get("date") or old_start.date().isoformat())
+            start_clock = time.fromisoformat(changes.get("start_time") or old_start.strftime("%H:%M"))
+            start = datetime.combine(day, start_clock, tzinfo=NY)
+            if changes.get("end_time"):
+                end = datetime.combine(day, time.fromisoformat(changes["end_time"]), tzinfo=NY)
+            else:
+                # “Move” preserves the existing duration; the exact computed end
+                # is still shown in the trusted preview before anything commits.
+                end = start + duration
+            if end <= start:
+                return self._reply(
+                    "That edit would make the end time no later than "
+                    "the start. Give me a concrete end time too.",
+                    trace=trace, needs_clarification=True)
+            fields["starts_at"] = start.isoformat()
+            fields["ends_at"] = end.isoformat()
+        conflict_interval = None
+        if not {"starts_at", "ends_at"} & set(fields):
+            conflict_interval = (entry["starts_at"], entry["ends_at"])
+        return self._preview(session, trace, "edit", entry_id=entry["entry_id"],
+                             conflict_interval=conflict_interval, **fields)
+
+    def _propose_entry_remove(self, session, calendar, trace):
+        entry, response = self._resolve_entry_or_ask(session, calendar, trace)
+        if response is not None:
+            return response
+        return self._preview(session, trace, "remove", entry_id=entry["entry_id"])
+
+    def propose_event_occurrence(self, session, event_id):
+        """Trusted UI shortcut: propose adding one already-displayed shift."""
+        trace = {"tool_calls": [], "model_calls": 0}
+        return self._propose_event_add(
+            session, {"operation": "add_event", "event_id": event_id}, trace)

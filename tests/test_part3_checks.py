@@ -12,7 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 
 from datetime import datetime, timedelta
 import os
-import re
 import sqlite3
 import tempfile
 import unittest
@@ -163,7 +162,7 @@ class TestConversationalIntegration(BackendCase):
         self.assertEqual(self.store.get_preferences(), expected)
         self.assertIn("departing now", override["message"])
 
-        later = agent.handle(session, "How long would it take to get there?")
+        agent.handle(session, "How long would it take to get there?")
         self.assertEqual(self.travel_calls[-1]["origin"], "Atlantic Terminal")
         self.assertEqual(self.travel_calls[-1]["method"], "public transit")
 

@@ -228,6 +228,54 @@ def rank_score(terms, event):
     return sum(2 * (term in title) + (term in description) for term in terms)
 
 
+class LexicalRanker:
+    """Offline fallback ranker used when the ONNX models are absent."""
+
+    def __call__(self, query, events, limit):
+        return self.rank_candidates(query, events, min(limit, 8))
+
+    def rank_candidates(self, query, events, limit):
+        if not events or not limit:
+            return []
+        if not query.strip():
+            return [dict(event, score=0.0) for event in events[:limit]]
+        terms = set(words(query)) - STOP_WORDS
+        scored = [dict(event, score=float(rank_score(terms, event)))
+                  for event in events]
+        return [event for event in sorted(scored, key=lambda item: -item["score"])
+                if event["score"] > 0][:limit]
+
+
+def _validate_search_inputs(filters, limit):
+    """Validate semantic constraints before any database or provider work."""
+    if filters.attendance_mode not in {None, "online", "in_person", "hybrid"}:
+        raise ValueError("attendance_mode must be online, in_person, or hybrid")
+    if filters.setting not in {None, "indoor", "outdoor"}:
+        raise ValueError("setting must be indoor or outdoor")
+    if type(filters.include_unknown_setting) is not bool:
+        raise ValueError("include_unknown_setting must be a boolean")
+    if filters.include_unknown_setting and filters.setting is None:
+        raise ValueError("include_unknown_setting requires a setting")
+    if any(type(day) is not int or not 0 <= day <= 6 for day in filters.weekdays):
+        raise ValueError("weekdays must use integers from 0 to 6")
+    maximum = filters.max_travel_minutes
+    if maximum is not None and (
+        type(maximum) not in (int, float) or not isfinite(maximum) or maximum < 0
+    ):
+        raise ValueError("max_travel_minutes must be finite and nonnegative")
+    max_precipitation = filters.max_precipitation_probability
+    if max_precipitation is not None and (
+        type(max_precipitation) not in (int, float) or not 0 <= max_precipitation <= 100
+    ):
+        raise ValueError("max_precipitation_probability must be a percentage from 0 to 100")
+    if filters.start_time_from and filters.start_time_to and filters.start_time_from > filters.start_time_to:
+        raise ValueError("start_time_from must be on or before start_time_to")
+    if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
+        raise ValueError("date_from must be on or before date_to")
+    if type(limit) is not int or limit < 0:
+        raise ValueError("limit must be a nonnegative integer")
+
+
 def search_events(
     query: str = "",
     filters: EventFilters = EventFilters(),
@@ -256,32 +304,9 @@ def search_events(
     Hybrid results include occurrences and occurrence_count. Use the count to
     display "N matching times" when a recommendation offers multiple slots.
     """
-    if filters.attendance_mode not in {None, "online", "in_person", "hybrid"}:
-        raise ValueError("attendance_mode must be online, in_person, or hybrid")
-    if filters.setting not in {None, "indoor", "outdoor"}:
-        raise ValueError("setting must be indoor or outdoor")
-    if type(filters.include_unknown_setting) is not bool:
-        raise ValueError("include_unknown_setting must be a boolean")
-    if filters.include_unknown_setting and filters.setting is None:
-        raise ValueError("include_unknown_setting requires a setting")
-    if any(type(day) is not int or not 0 <= day <= 6 for day in filters.weekdays):
-        raise ValueError("weekdays must use integers from 0 to 6")
+    _validate_search_inputs(filters, limit)
     maximum = filters.max_travel_minutes
-    if maximum is not None and (
-        type(maximum) not in (int, float) or not isfinite(maximum) or maximum < 0
-    ):
-        raise ValueError("max_travel_minutes must be finite and nonnegative")
     max_precipitation = filters.max_precipitation_probability
-    if max_precipitation is not None and (
-        type(max_precipitation) not in (int, float) or not 0 <= max_precipitation <= 100
-    ):
-        raise ValueError("max_precipitation_probability must be a percentage from 0 to 100")
-    if filters.start_time_from and filters.start_time_to and filters.start_time_from > filters.start_time_to:
-        raise ValueError("start_time_from must be on or before start_time_to")
-    if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
-        raise ValueError("date_from must be on or before date_to")
-    if type(limit) is not int or limit < 0:
-        raise ValueError("limit must be a nonnegative integer")
 
     now = datetime.now(NY)
     today = today or now.date()
