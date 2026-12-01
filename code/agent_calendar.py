@@ -281,6 +281,13 @@ class CalendarWorkflow:
             "event_id": occurrence["event_id"],
             "source_url": source_urls[0],
         }
+        def note_earlier_reference(response):
+            if occurrence.get("from_earlier_search") and response.get("message"):
+                response["message"] = (
+                    "That shift is from your earlier search results, not the "
+                    "current list. " + response["message"])
+            return response
+
         def ask_for_end_time(message):
             session.pending_calendar = {
                 "state": "need_end_time", "action": "add", "fields": fields,
@@ -306,7 +313,7 @@ class CalendarWorkflow:
                 "That shift's published end time is not after its start. "
                 "What concrete end time should I use instead?")
         fields["ends_at"] = end.isoformat()
-        return self._preview(session, trace, "add", **fields)
+        return note_earlier_reference(self._preview(session, trace, "add", **fields))
 
     def _propose_busy(self, session, calendar, trace):
         missing = [name for name in ("date", "start_time", "end_time") if not calendar.get(name)]
@@ -451,3 +458,52 @@ class CalendarWorkflow:
         trace = {"tool_calls": [], "model_calls": 0}
         return self._propose_event_add(
             session, {"operation": "add_event", "event_id": event_id}, trace)
+
+    def _handle_undo(self, session, trace):
+        """Propose the exact inverse of the most recent committed change.
+
+        Undo is itself a calendar mutation, so it stops at the same trusted
+        preview/confirmation boundary as every other change; nothing is
+        reverted by chat text alone. Because undo commits are recorded too,
+        repeated undo requests walk the history stack in reverse.
+        """
+        trace["workflow"] = "calendar"
+        if self.calendar_tools is None:
+            return self._reply(
+                "Calendar proposals are not configured in this run.",
+                trace=trace, error=True)
+        mutation = self.calendar_tools.last_committed_change()
+        if not mutation:
+            return self._reply(
+                "There is no committed calendar change to undo. Changes are "
+                "undoable only after you confirm them in the preview panel.",
+                trace=trace, needs_clarification=True)
+        action = mutation.get("action")
+        before = mutation.get("before") or {}
+        entry_id = mutation.get("entry_id")
+        if action == "add":
+            inverse, fields = "remove", {}
+        elif action == "remove":
+            inverse = "add"
+            entry_id = None
+            fields = {key: before.get(key) for key in
+                      ("title", "location", "starts_at", "ends_at", "event_id", "source_url")}
+        elif action == "edit":
+            inverse = "edit"
+            fields = {key: before[key] for key in ("title", "starts_at", "ends_at")
+                      if before.get(key) is not None}
+            # Edit changes drop None values, so a missing original location is
+            # restored by explicitly clearing it with a blank value.
+            fields["location"] = before.get("location") or ""
+        else:
+            return self._reply(
+                "There is no committed calendar change to undo.",
+                trace=trace, needs_clarification=True)
+        if inverse in {"edit", "remove"} and not any(
+                entry.get("entry_id") == entry_id
+                for entry in self.store.list_calendar_entries()):
+            return self._reply(
+                "The entry that change affected is no longer on your "
+                "calendar, so there is nothing to undo it against.",
+                trace=trace, needs_clarification=True)
+        return self._preview(session, trace, inverse, entry_id=entry_id, **fields)

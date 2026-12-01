@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS calendar_proposals (
     preview_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, mutation TEXT NOT NULL,
     expires REAL NOT NULL, token_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS calendar_history (
+    id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, mutation TEXT NOT NULL,
+    committed_at REAL NOT NULL
+);
 """
 
 
@@ -140,4 +144,23 @@ def apply(store, token, action, entry_id=None, **changes):
         else:
             db.execute("DELETE FROM calendar_entries WHERE user_id=? AND entry_id=?", (user, entry_id))
         db.execute("DELETE FROM calendar_proposals WHERE preview_id=?", (row[0],))
+        # The committed mutation is recorded with its final entry ID so a
+        # later conversational undo can construct the exact inverse change.
+        # Undo commits are recorded too, so repeated undos walk the stack.
+        record = dict(mutation, entry_id=entry_id)
+        db.execute("INSERT INTO calendar_history(user_id, mutation, committed_at) "
+                   "VALUES (?, ?, ?)", (user, json.dumps(record, sort_keys=True), time.time()))
     return {"status": {"add": "added", "edit": "edited", "remove": "removed"}[action], "entry_id": entry_id}
+
+
+def last_committed_change(store):
+    """The most recent committed calendar mutation, or None when there is none."""
+    with store._connect() as db:
+        row = db.execute("SELECT mutation FROM calendar_history WHERE user_id=? "
+                         "ORDER BY id DESC LIMIT 1", (store._profile_id,)).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row[0])
+    except ValueError:
+        return None

@@ -32,8 +32,10 @@ from conversation_text import (_borough_exclusions, _compact_reference,
                                _filter_reference_times, _generic_browse_request,
                                _informational_calendar_question,
                                _mentions_borough, _plain_lower,
-                               _position_resolution, _reference_parts,
-                               _start_over_request, _stemmed_tokens)
+                               _position_reference, _position_resolution,
+                               _reference_parts,
+                               _start_over_request, _stemmed_tokens,
+                               _undo_calendar_request)
 from event_retrieval import BROWSE_ALL_QUERY, NY
 from interpretation_contract import (InterpretationError, preference_defaults,
                                      validate_interpretation,
@@ -47,7 +49,13 @@ from style_policy import (NEVER_MIND_MESSAGE, START_OVER_MESSAGE,
 from tools import get_travel_time, get_weather_forecast
 
 MAX_MODEL_CALLS = 2  # one interpretation plus a single corrective retry
-MAX_HISTORY = 6
+MAX_HISTORY = 10
+# How long occurrences from superseded searches stay referenceable. A user who
+# saw a list and returns a few messages later to act on it can still refer to
+# those rows by title or explicit ID; ordinal/position references always stay
+# scoped to the currently displayed results.
+EARLIER_OCCURRENCE_TURNS = 10
+EARLIER_OCCURRENCE_CAP = 48
 
 __all__ = [
     "Agent", "InterpretationError", "InterpreterUnavailable", "Session",
@@ -78,6 +86,10 @@ class Session:
     pending_relaxation: dict | None = None
     last_event_ids: list = field(default_factory=list)
     last_occurrences: list = field(default_factory=list)  # flattened public shift data
+    # Rows from superseded result lists, stamped with the turn they were last
+    # displayed. They keep title/ID references resolvable for a few turns after
+    # a newer search replaces the visible mapping.
+    earlier_occurrences: list = field(default_factory=list)
     selected_occurrence_id: int | None = None  # exact row most recently chosen in conversation/UI
     pending_calendar: dict | None = None   # unresolved proposal state; no private details in snapshot
     pending_preview: dict | None = None    # preview_id/action only; never an approval token
@@ -202,6 +214,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         session.pending_travel_weather = None
         session.last_event_ids = []
         session.last_occurrences = []
+        session.earlier_occurrences = []
         session.selected_occurrence_id = None
         session.history = []
 
@@ -213,6 +226,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         if _start_over_request(text):
             self._reset_conversation_state(session)
             return self._reply(START_OVER_MESSAGE, trace=trace)
+        if _undo_calendar_request(text):
+            return self._handle_undo(session, trace)
         pending = self._answer_pending_travel_weather(session, text, trace)
         if pending is not None:
             return pending
@@ -700,6 +715,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         ]
         if previous_ids != session.last_event_ids:
             session.selected_occurrence_id = None
+            self._stash_superseded_occurrences(session)
         session.last_occurrences = flatten_occurrences(cards)
         offer = _relaxation_offer(filters, result)
         display_query = query
@@ -724,6 +740,35 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             relaxation={"question": offer["question"]} if offer else None,
         )
 
+    @staticmethod
+    def _stash_superseded_occurrences(session):
+        """Retain rows of a replaced result list for later title/ID references.
+
+        Rows keep their public shift data and gain a shown-turn stamp; entries
+        age out after EARLIER_OCCURRENCE_TURNS turns so the pool stays bounded
+        and genuinely recent. Rows still visible in the new results are not
+        duplicated into the pool.
+        """
+        if not session.last_occurrences:
+            return
+        turn = session.turn_index
+        surviving = []
+        seen = set()
+        for item in session.last_occurrences:
+            key = (item.get("event_id"), item.get("start_date"), item.get("start_time"))
+            if key in seen:
+                continue
+            seen.add(key)
+            surviving.append(dict(item, shown_turn=turn))
+        pool = surviving + [
+            dict(item) for item in session.earlier_occurrences
+            if (item.get("event_id"), item.get("start_date"), item.get("start_time")) not in seen
+        ]
+        session.earlier_occurrences = [
+            item for item in pool
+            if turn - (item.get("shown_turn") or turn) <= EARLIER_OCCURRENCE_TURNS
+        ][:EARLIER_OCCURRENCE_CAP]
+
     def _occurrence_label(self, occurrence):
         when = (_readable_date(occurrence["start_date"])
                 if occurrence.get("start_date") else "date unknown")
@@ -734,7 +779,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         suffix = f" — {location}" if location and location != "Location not published" else ""
         position = occurrence.get("display_occurrence_index")
         prefix = f"row {position}: " if type(position) is int else ""
-        return f"{prefix}“{title}” — {when}{suffix}"
+        earlier = "(earlier search) " if occurrence.get("from_earlier_search") else ""
+        return f"{earlier}{prefix}“{title}” — {when}{suffix}"
 
     def _occurrence_reference_score(self, target, occurrence):
         """Score a natural-language occurrence reference against public fields."""
@@ -787,7 +833,58 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         return None, None
 
     def _resolve_occurrence(self, session, calendar, *, candidates=None):
-        candidates = list(session.last_occurrences if candidates is None else candidates)
+        pool = list(session.last_occurrences if candidates is None else candidates)
+        resolved = self._resolve_occurrence_in(session, calendar, pool)
+        selected, matches = resolved
+        if selected is not None or matches or candidates is not None:
+            return resolved
+        # Nothing in the current results matched at all. Before giving up,
+        # offer the rows of recently superseded result lists: a user who saw
+        # events earlier in the conversation can still act on them by title
+        # or explicit ID a few messages later.
+        return self._resolve_earlier_occurrence(session, calendar)
+
+    def _resolve_earlier_occurrence(self, session, calendar):
+        target = (calendar.get("target") or "").strip()
+        lower = " ".join(target.casefold().replace(".", "").split())
+        unmatched = (None, [])
+        if not session.earlier_occurrences:
+            return unmatched
+        # Ordinal/position references only make sense against the currently
+        # displayed list, so they never reach back into earlier results.
+        if (_position_reference(lower) is not None
+                or _event_position_reference(lower) is not None):
+            return unmatched
+        explicit_id = (calendar.get("event_id") is not None
+                       or _explicit_event_number(target) is not None)
+        if not explicit_id and not _reference_parts(target):
+            return unmatched
+        pool = [dict(item, from_earlier_search=True)
+                for item in session.earlier_occurrences]
+        explicit = _explicit_id_resolution(
+            pool, target, calendar.get("event_id"),
+            _explicit_event_number, "event_id")
+        if explicit is not None:
+            selected, matches = explicit
+            return selected, (matches if selected is not None else [])
+        filtered, _generic = _filter_reference_times(
+            pool, lower,
+            weekday=lambda item: (date.fromisoformat(item["start_date"]).weekday()
+                                  if item.get("start_date") else None),
+            day=lambda item: item.get("start_date"),
+            start_time=lambda item: item.get("start_time"),
+        )
+        selected, matches = self._reference_match(target, filtered, lambda item: item)
+        if selected is not None:
+            return selected, matches
+        # Several earlier rows can share the referenced words; offering them
+        # is more useful than reporting no match, and each is labeled as
+        # coming from an earlier search.
+        if matches:
+            return None, matches
+        return unmatched
+
+    def _resolve_occurrence_in(self, session, calendar, candidates):
         # Tests and older in-memory sessions may contain rows without display
         # grouping metadata. Treat each such row as its own single-occurrence
         # card; production rows carry exact metadata from flatten_occurrences.

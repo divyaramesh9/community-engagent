@@ -135,6 +135,13 @@ Rules:
   and date_to, or set explicit dates — keep other filters.
 - Put explicit requirements in filter_updates. "outdoor only" sets
   setting=outdoor; "prefer outdoors" goes in soft instead.
+- A list of topics is an OR condition, not AND. When the user names several
+  interest areas ("events related to food, housing, politics" or "hearings
+  or workshops"), copy the whole list into query as a comma-separated list
+  exactly as named; the retrieval layer ranks each topic separately and
+  unites the matches. Do not reduce the list to one topic, and do not treat
+  it as a requirement that one event cover every topic. Do the same when
+  saving several interests in preference_updates.interests.
 - "include unknown setting"-style acceptance sets
   include_unknown_setting=true while keeping setting.
 - When the user asks to relax, drop, remove, or ignore a requirement

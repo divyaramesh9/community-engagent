@@ -33,6 +33,7 @@ from agent import Agent, PREFERENCE_KEYS, validate_preference_updates
 import calendar_approval
 from scrape_events import catalog_freshness, prepare_database
 from event_retrieval import DB_PATH as EVENT_DB_PATH, NY, LexicalRanker
+from subway_stations import station_options
 from tools import CalendarTools, EventSearchTools
 from user_db import DB_PATH as USER_DB_PATH, UserStore
 
@@ -180,11 +181,31 @@ def main():
         "startup_ms": startup_ms,
     }
 
+    def new_chat_session(record, title=None):
+        """Create one isolated conversation inside a browser session.
+
+        Each chat keeps its own search state, result references, transcript,
+        and pending proposals, so users can separate topics instead of one
+        continuous window diluting the model context. Saved preferences,
+        feedback, and calendar entries are shared across chats.
+        """
+        chat_id = secrets.token_urlsafe(8)
+        number = len(record["chat_meta"]) + 1
+        record["chats"][chat_id] = agent.new_session()
+        record["chat_meta"].append({
+            "chat_id": chat_id,
+            "title": (title or "").strip() or f"Chat {number}",
+            "titled": bool((title or "").strip()),
+        })
+        return chat_id
+
     def new_session():
         sid = secrets.token_urlsafe(24)
-        sessions[sid] = {"csrf": secrets.token_urlsafe(32),
-                         "agent": agent.new_session()}
-        return sid, sessions[sid]
+        record = {"csrf": secrets.token_urlsafe(32),
+                  "chats": {}, "chat_meta": []}
+        sessions[sid] = record
+        new_chat_session(record)
+        return sid, record
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype="application/json"):
@@ -217,6 +238,20 @@ def main():
                 return None, None
             return sid, record
 
+        @staticmethod
+        def _chat(record, values):
+            """Resolve the requested conversation inside one browser session."""
+            meta = record.get("chat_meta") or []
+            if not meta:
+                return None, None
+            chat_id = str(values.get("chat_id") or "")[:64]
+            if not chat_id:
+                chat_id = meta[0]["chat_id"]
+            session = record["chats"].get(chat_id)
+            if session is None:
+                return None, None
+            return chat_id, session
+
         def _deny(self):
             self._send(403, {"error": "invalid session or CSRF token"})
 
@@ -226,6 +261,10 @@ def main():
                 return self._send(200, PAGE, "text/html; charset=utf-8")
             if path == "/api/health":
                 return self._send(200, status)
+            if path == "/api/subway-stations":
+                return self._send(200, {"stations": [
+                    {"label": label, "value": value}
+                    for label, value in station_options()]})
             query = {key: values[0] for key, values in self._query().items() if values}
             _, record = self._session(query)
             if record is None:
@@ -236,9 +275,18 @@ def main():
                 return self._send(200, {"entries": local_entries(store)})
             if path == "/api/freshness":
                 return self._send(200, catalog_freshness(args.db))
+            if path == "/api/chats":
+                return self._send(200, {"chats": [
+                    {"chat_id": meta["chat_id"], "title": meta["title"]}
+                    for meta in record["chat_meta"]]})
+            chat_id, chat = self._chat(record, query)
+            if chat is None:
+                return self._send(404, {"error": "unknown chat"})
+            if path == "/api/chat/transcript":
+                return self._send(200, {"turns": chat.history[-40:]})
             if path == "/api/calendar/preview":
                 preview_id = str(query.get("preview_id") or "")
-                pending = record["agent"].pending_preview or {}
+                pending = chat.pending_preview or {}
                 if not preview_id or pending.get("preview_id") != preview_id:
                     return self._send(404, {"error": "preview is not pending for this session"})
                 try:
@@ -259,7 +307,15 @@ def main():
             sid, record = self._session(body, write=True)
             if record is None:
                 return self._deny()
-            session = record["agent"]
+
+            if path == "/api/chats":
+                chat_id = new_chat_session(record, body.get("title"))
+                meta = record["chat_meta"][-1]
+                return self._send(200, {"chat_id": chat_id, "title": meta["title"]})
+
+            chat_id, session = self._chat(record, body)
+            if session is None:
+                return self._send(404, {"error": "unknown chat"})
 
             if path == "/api/chat":
                 try:
@@ -268,10 +324,18 @@ def main():
                     return self._send(500, {
                         "message": "Something went wrong handling that turn.",
                         "error": True})
+                # A chat with no explicit title takes its name from the first
+                # user message so the chat list stays recognizable.
+                meta = next((m for m in record["chat_meta"] if m["chat_id"] == chat_id), None)
+                first_message = (body.get("message") or "").strip()
+                if meta is not None and not meta.get("titled") and first_message:
+                    meta["title"] = first_message[:42] + ("…" if len(first_message) > 42 else "")
+                    meta["titled"] = True
+                    response["chat_title"] = meta["title"]
                 return self._send(200, response)
 
             if path == "/api/reset":
-                record["agent"] = agent.new_session()
+                record["chats"][chat_id] = agent.new_session()
                 return self._send(200, {"ok": True})
 
             if path == "/api/preferences":

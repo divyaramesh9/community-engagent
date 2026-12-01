@@ -85,11 +85,42 @@ one-time search constraints stay in session state.
 | `max_travel_minutes` | nonnegative number | default hard travel limit |
 | `avoid_calendar_conflicts` | boolean | default calendar-conflict avoidance |
 
+The preferences panel offers the `origin` field as a searchable dropdown of
+every NYC subway station complex (445 entries from the public MTA dataset,
+disambiguated by line and borough — there are six different "86 St" stops).
+Picking a station stores a canonical, geocodable place string such as
+`86 St (4/5/6) subway station, Manhattan, NY`, which keeps travel-time
+estimates consistent. Free-text non-subway origins are still accepted.
+`code/subway_stations.json` is the checked-in data;
+`code/make_subway_stations.py` regenerates it from data.ny.gov.
+
 A flexible borough is passed as ranking context only when the current request
 does not supply a borough; it never excludes other boroughs. Current explicit
 filters and session-only removals take precedence over saved defaults without
 overwriting them. The preferences panel can inspect, update, or clear these
 values.
+
+### Multi-topic OR retrieval and synonyms
+
+A list of topics is an **OR** condition, never an AND requirement: "events
+related to food, housing, politics" means events about *any* of those topics.
+When a query (or the saved-interests fallback) is a comma- or "or"-separated
+topic list, `split_topic_list()` in `event_retrieval.py` separates it, each
+topic is ranked independently — so one topic's embedding or terms cannot
+dilute another — and `merge_topic_rankings()` unites the per-topic rankings
+with reciprocal rank fusion. Events relevant to several topics fuse higher,
+but every topic contributes its strongest matches. "and" is deliberately never
+split, because it too often appears inside a single topic phrase.
+
+Lexical scoring canonicalizes curated civic-domain synonyms on both the query
+and document side (`TOPIC_SYNONYM_GROUPS`), so wording variants of the same
+kind of activity match each other: "public hearing", "political hearing",
+"town hall", and "hearing" are one group; "soup kitchen" matches food pantry
+listings; "rally" matches protests, and so on. The groups are intentionally
+tight — they merge wording variants, not distinct activities. The neural
+embedding side of the hybrid ranker already captures synonyms inherently;
+canonicalization primarily strengthens the BM25/lexical path and the offline
+fallback ranker.
 
 ### Feedback
 
@@ -142,6 +173,21 @@ violate the rule against inventing locations. Event-linked entries use the
 selected occurrence's ID and verified publisher source URL; missing end times
 must be supplied explicitly by the user before a preview is created.
 
+### Conversational calendar undo
+
+Every committed calendar mutation is recorded in the `calendar_history` table
+with its exact before/after state. A direct undo request — “undo”, “undo that”,
+“can you undo that”, “take that back” — is detected deterministically (it never
+reaches the model) and prepares the exact inverse mutation: a committed add
+proposes removing that entry, a committed removal proposes re-adding the
+original fields, and a committed edit proposes restoring the prior title,
+location, and times. Undo is itself a calendar change, so it stops at the same
+trusted preview/confirmation boundary — chat text alone never reverts anything.
+Because undo commits are recorded too, repeated undo requests walk the history
+stack in reverse. An edit that added a location where none existed is inverted
+by explicitly clearing it with a blank value, which the backend normalizes back
+to no location.
+
 ### Standalone travel and weather routing
 
 Travel/weather questions are validated as their own conversational action rather
@@ -173,6 +219,29 @@ success. Standalone answers do not mutate search filters, preferences,
 feedback, or calendar entries. To make travel/weather a hard search
 requirement, explicitly ask for a refined search such as `find outdoor
 volunteer events within 30 minutes by bike`.
+
+### Multiple chat sessions and reference memory
+
+One browser session can carry several independent conversations. The Chats
+panel lists them, “New chat” starts an isolated one, and each chat keeps its
+own search state, filters, result references, transcript, and pending
+proposals — so a new topic does not dilute the model context of an ongoing
+one. Saved preferences, feedback, and committed calendar entries are shared
+across chats (they are user-level, not chat-level). Chats auto-title from
+their first user message, and switching back restores the recent transcript.
+A preview pending in one chat cannot be confirmed through another.
+
+Within one chat, two mechanisms keep earlier events referenceable to a
+reasonable degree. The transcript window is bounded at ten exchanges, and —
+more importantly — reference resolution is deterministic backend state rather
+than transcript recall: when a new search replaces the displayed results, the
+superseded rows move into a bounded earlier-results pool (about ten turns).
+Title-, time-, and explicit-ID references still resolve against that pool, so
+“add the river sweep to my calendar” works several messages after the list
+was replaced; the reply notes that the shift comes from earlier results.
+Ordinal/position references (“the second one”) always stay scoped to the
+currently displayed list, because positions are meaningless outside it, and
+generic references (“that”, “there”) never reach back silently.
 
 ### Natural conversation, state, and style policy
 

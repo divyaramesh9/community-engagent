@@ -15,7 +15,7 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
-from event_retrieval import STOP_WORDS, phrase, words
+from event_retrieval import STOP_WORDS, phrase, topic_words, words
 
 DEFAULT_MIN_RELEVANCE = -5.0
 
@@ -58,7 +58,7 @@ def bm25(token_lists, query):
     document_counts = [Counter(tokens) for tokens in token_lists]
     avg_length = np.mean([len(tokens) for tokens in token_lists]) or 1
     scores = np.zeros(len(token_lists))
-    for term in set(words(query)) - STOP_WORDS:
+    for term in set(topic_words(query)) - STOP_WORDS:
         df = sum(term in counts for counts in document_counts)
         if not df:
             continue
@@ -148,9 +148,9 @@ class HybridRanker:
         query_vector = self.encoder.embed([topic])[0]
         semantic = np.array([vectors[document] @ query_vector for document in documents])
         lexical = (
-            2 * bm25([words(e["title"]) for e in events], topic)
-            + bm25([words(e["description"]) for e in events], topic)
-            + bm25([words(e.get("organizer")) for e in events], topic)
+            2 * bm25([topic_words(e["title"]) for e in events], topic)
+            + bm25([topic_words(e["description"]) for e in events], topic)
+            + bm25([topic_words(e.get("organizer")) for e in events], topic)
         )
         keys = [series_key(e) for e in events]
         series = defaultdict(list)

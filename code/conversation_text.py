@@ -290,6 +290,27 @@ def _start_over_request(text):
         "new search", "clear this", "clear search",
     }
 
+
+def _undo_calendar_request(text):
+    """True for a direct request to reverse the last committed calendar change.
+
+    Narrow on purpose: preference/search wording and long compound messages
+    still go through the interpreter, and informational questions such as
+    "what would undoing do?" remain questions rather than undo requests.
+    """
+    lower = " ".join(_plain_lower(text).strip(" .!?").split())
+    if not lower or len(lower.split()) > 10:
+        return False
+    if re.search(r"\b(?:preference|search|filter|interest)\w*\b", lower):
+        return False
+    if re.search(r"\bundo\b", lower):
+        return True
+    return bool(re.fullmatch(
+        r"(?:(?:can|could|would) you )?(?:please )?(?:just )?"
+        r"(?:revert|reverse|take back|roll back)"
+        r"(?:\s+(?:that|it|this|the|my|last|most recent|calendar|change|entry|addition|edit|removal))*",
+        lower))
+
 _BROWSE_TOPIC_WORDS = re.compile(
     r"\b(?:clean|volunteer|park|meetings?|board|hearing|town hall|workshop|"
     r"tutor|pantry|food|garden|plant|protest|rally|civic|orient|train|"

@@ -172,6 +172,10 @@ class CalendarTools:
         """Invalidate an unconfirmed preview; never touches calendar entries."""
         return calendar_approval.cancel_preview(self.store, preview_id)
 
+    def last_committed_change(self):
+        """The most recent committed calendar mutation, for undo proposals."""
+        return calendar_approval.last_committed_change(self.store)
+
     def edit_calendar(
         self, action: str, *, entry_id: int | None = None,
         title: str | None = None, location: str | None = None,
