@@ -11,6 +11,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from datetime import timedelta
 import unittest
 
 import calendar_approval
@@ -197,6 +198,74 @@ class TestEarlierReferenceMemory(BackendCase):
         self.assertTrue(response.get("proposal") or response["needs_clarification"])
         if response.get("proposal"):
             self.assertIn("earlier search results", response["message"])
+
+    def occurrence(self, event_id, title, day, row, start="11:00"):
+        return {"event_id": event_id, "title": title,
+                "display_location": "Trinity Evangelical Lutheran Church",
+                "venue_name": "Trinity Evangelical Lutheran Church",
+                "attendance_mode": "in_person", "resolved_attendance_mode": "in_person",
+                "start_date": day.isoformat(), "start_time": start,
+                "end_date": day.isoformat(), "end_time": "13:00",
+                "timezone": "America/New_York",
+                "source_urls": [f"https://publisher.example/shift/{event_id}"],
+                "display_card_index": 1, "display_occurrence_index": row,
+                "display_card_occurrence_count": 1}
+
+    def seed_earlier_dish_rows(self, session):
+        first_day = self.day + timedelta(days=7)
+        second_day = first_day + timedelta(days=14)
+        session.last_occurrences = [
+            self.occurrence(999, "Library Workshop", self.day, 1, start="10:00")]
+        session.last_event_ids = [999]
+        session.earlier_occurrences = [
+            self.occurrence(101, "Dish Up Meals", first_day, 12),
+            self.occurrence(102, "Dish Up Meals", second_day, 13),
+        ]
+        return first_day, second_day
+
+    def test_earlier_ambiguity_accepts_offered_row_number(self):
+        agent = self.make_lexical_agent()
+        session = agent.new_session()
+        self.seed_earlier_dish_rows(session)
+
+        ambiguous = agent.handle(session, "add the dish up meals event to my calendar")
+        self.assertTrue(ambiguous["needs_clarification"])
+        self.assertIn("row 12", ambiguous["message"])
+        self.assertIn("row 13", ambiguous["message"])
+
+        selected = agent.handle(session, "row 12")
+        self.assertEqual((selected.get("proposal") or {}).get("status"), "approval_required")
+        preview = calendar_approval.read_preview(self.store, selected["proposal"]["preview_id"])
+        self.assertEqual(preview["changes"]["event_id"], 101)
+
+    def test_earlier_ambiguity_accepts_month_name_date(self):
+        agent = self.make_lexical_agent()
+        session = agent.new_session()
+        first_day, _second_day = self.seed_earlier_dish_rows(session)
+
+        ambiguous = agent.handle(session, "add the dish up meals event to my calendar")
+        self.assertTrue(ambiguous["needs_clarification"])
+
+        answer = f"{first_day.strftime('%B')} {first_day.day}"
+        selected = agent.handle(session, answer)
+        self.assertEqual((selected.get("proposal") or {}).get("status"), "approval_required")
+        preview = calendar_approval.read_preview(self.store, selected["proposal"]["preview_id"])
+        self.assertEqual(preview["changes"]["event_id"], 101)
+
+    def test_earlier_ambiguity_accepts_copied_date_time_location(self):
+        agent = self.make_lexical_agent()
+        session = agent.new_session()
+        first_day, _second_day = self.seed_earlier_dish_rows(session)
+
+        ambiguous = agent.handle(session, "add the dish up meals event to my calendar")
+        self.assertTrue(ambiguous["needs_clarification"])
+
+        answer = (f"{first_day.strftime('%B')} {first_day.day}, {first_day.year} "
+                  "11:00 — Trinity Evangelical Lutheran Church;")
+        selected = agent.handle(session, answer)
+        self.assertEqual((selected.get("proposal") or {}).get("status"), "approval_required")
+        preview = calendar_approval.read_preview(self.store, selected["proposal"]["preview_id"])
+        self.assertEqual(preview["changes"]["event_id"], 101)
 
     def test_start_over_clears_earlier_pool(self):
         self.add_record("River Sweep", suffix="river")

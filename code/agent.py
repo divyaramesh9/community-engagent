@@ -52,8 +52,9 @@ MAX_MODEL_CALLS = 2  # one interpretation plus a single corrective retry
 MAX_HISTORY = 10
 # How long occurrences from superseded searches stay referenceable. A user who
 # saw a list and returns a few messages later to act on it can still refer to
-# those rows by title or explicit ID; ordinal/position references always stay
-# scoped to the currently displayed results.
+# those rows by title or explicit ID. Free-form ordinal/position references stay
+# scoped to the currently displayed results; a pending disambiguation can use a
+# stable row label only because the backend explicitly offered that row.
 EARLIER_OCCURRENCE_TURNS = 10
 EARLIER_OCCURRENCE_CAP = 48
 
@@ -768,6 +769,33 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             item for item in pool
             if turn - (item.get("shown_turn") or turn) <= EARLIER_OCCURRENCE_TURNS
         ][:EARLIER_OCCURRENCE_CAP]
+
+    @staticmethod
+    def _pending_occurrence_pool(session, pending):
+        """Return the exact rows offered in an occurrence clarification.
+
+        Matches can come from recently superseded result lists, so rebuilding
+        the pool only from ``last_occurrences`` can make every offered option
+        impossible to select. New pending states store a public-row snapshot;
+        the ID-based fallback keeps older in-memory sessions usable.
+        """
+        stored = pending.get("candidates")
+        if isinstance(stored, list):
+            return [dict(item) for item in stored if isinstance(item, dict)]
+        allowed = set(pending.get("candidate_ids") or [])
+        pool = []
+        seen = set()
+        for rows, earlier in ((session.last_occurrences, False),
+                              (session.earlier_occurrences, True)):
+            for item in rows:
+                if item.get("event_id") not in allowed:
+                    continue
+                key = (item.get("event_id"), item.get("start_date"), item.get("start_time"))
+                if key in seen:
+                    continue
+                seen.add(key)
+                pool.append(dict(item, from_earlier_search=True) if earlier else item)
+        return pool
 
     def _occurrence_label(self, occurrence):
         when = (_readable_date(occurrence["start_date"])

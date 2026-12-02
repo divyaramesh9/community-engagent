@@ -4,6 +4,7 @@ Uses only the standard library. Run from the repository root:
 
     .venv/bin/python code/server.py [--port 8000] [--no-verify]
         [--interpreter rule|gemini] [--user-db PATH] [--db PATH]
+        [--no-event-weather]
 
 Environment: GEMINI_API_KEY selects the model interpreter when present;
 GOOGLE_MAPS_API_KEY enables live travel/weather checks. Both are optional.
@@ -43,7 +44,8 @@ MODELS = ROOT / "models"
 PAGE = (Path(__file__).resolve().parent / "static" / "index.html").read_text(encoding="utf-8")
 
 
-def build_agent(user_db=None, db=None, *, verify=True, interpreter=None, now=None):
+def build_agent(user_db=None, db=None, *, verify=True, interpreter=None, now=None,
+                include_event_weather=True):
     store = UserStore(user_db or USER_DB_PATH)
     encoder, reranker = MODELS / "encoder", MODELS / "reranker"
     if (encoder / "model.onnx").exists() and (reranker / "model.onnx").exists():
@@ -57,6 +59,7 @@ def build_agent(user_db=None, db=None, *, verify=True, interpreter=None, now=Non
         verifier_factory = lambda: None  # fixture catalogs only
     tools = EventSearchTools(
         store, ranker=ranker, db_path=db or EVENT_DB_PATH,
+        include_event_weather=include_event_weather,
         source_verifier_factory=verifier_factory)
     calendar = CalendarTools(store)
     from interpreter import default_interpreter
@@ -128,6 +131,9 @@ def main():
     parser.add_argument(
         "--simulate-provider-outage", choices=["travel", "weather", "both"],
         help="explicit offline demo mode: make selected provider checks fail")
+    parser.add_argument(
+        "--no-event-weather", action="store_true",
+        help="do not prefetch occurrence weather onto search-response event cards")
     args = parser.parse_args()
 
     if args.interpreter == "rule":
@@ -153,7 +159,7 @@ def main():
             catalog_migration = f"deferred: {error}"
     agent, ranker_name = build_agent(
         args.user_db, args.db, verify=not args.no_verify,
-        interpreter=interpreter)
+        interpreter=interpreter, include_event_weather=not args.no_event_weather)
     if args.simulate_provider_outage in {"travel", "both"}:
         def failed_travel(*_args, **_kwargs):
             from tools import ProviderError
@@ -164,6 +170,7 @@ def main():
             from tools import ProviderError
             raise ProviderError("service_failure")
         agent.weather_forecast = failed_weather
+        agent.search_tools.weather_forecast = failed_weather
     startup_ms = round((time.monotonic() - startup_started) * 1000, 1)
     store = agent.store
     calendar = agent.calendar_tools
@@ -178,6 +185,7 @@ def main():
         "verify": not args.no_verify,
         "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
         "provider_outage_demo": args.simulate_provider_outage or None,
+        "event_weather": agent.search_tools.include_event_weather,
         "startup_ms": startup_ms,
     }
 

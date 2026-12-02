@@ -723,7 +723,9 @@ def search_events(
                         option, score=adjusted(event, shift["event_id"]), setting=shift["setting"], source_urls=shift["source_urls"],
                         travel_minutes=shift["travel_minutes"],
                         display_location=shift["display_location"],
-                        venue_name=shift.get("venue_name"), location_text=shift.get("location_text"),
+                        venue_name=shift.get("venue_name"), street_address=shift.get("street_address"),
+                        location_text=shift.get("location_text"), borough=shift.get("borough"),
+                        attendance_mode=shift.get("attendance_mode"),
                         resolved_attendance_mode=shift["resolved_attendance_mode"],
                         **({"precipitation_probability": shift["precipitation_probability"]}
                            if "precipitation_probability" in shift else {}),

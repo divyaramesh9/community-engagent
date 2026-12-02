@@ -37,8 +37,26 @@ def fetch(url, timeout=35):
     return html.fromstring(response.stdout.decode("utf-8", errors="replace"))
 
 
+def fetch_json(url, timeout=35):
+    response = subprocess.run(["curl", "-fsSL", "--max-time", str(timeout), url],
+                              capture_output=True, check=True)
+    return json.loads(response.stdout.decode("utf-8", errors="replace"))
+
+
+def text_lines(node):
+    pieces = []
+    for element in node.iter():
+        if element.text:
+            pieces.append(element.text)
+        if element.tag == "br":
+            pieces.append("\n")
+        if element is not node and element.tail:
+            pieces.append(element.tail)
+    return [" ".join(line.split()) for line in "".join(pieces).splitlines() if line.split()]
+
+
 def text(node):
-    return " ".join(node.text_content().split())
+    return " ".join(text_lines(node))
 
 
 def first(node, xpath):
@@ -121,8 +139,11 @@ def squarespace(url, source, borough):
 
 def council(url, source, borough):
     for link in fetch(url).xpath('//a[contains(@id,"hypMeetingDetail")]'):
-        cells = [text(c) for c in link.xpath('ancestor::tr[1]/td')]
+        cell_nodes = link.xpath('ancestor::tr[1]/td')
+        cells = [text(c) for c in cell_nodes]
         name,day,_,time,venue,topic = cells[:6]
+        if len(cell_nodes) > 4:
+            venue = (text_lines(cell_nodes[4]) or [""])[0]
         deferred = not re.search(r"\d",time)
         yield record(name,urljoin(url,link.get("href")),day,"public_meeting",
                      description=topic or None, organizer=name, location_text=venue or None, venue_name=venue or None,
@@ -178,7 +199,25 @@ def board(url, source, borough):
                          status=status)
 
 
+def hope_detail_fields(url):
+    try:
+        doc = fetch(url, timeout=10)
+    except (OSError, subprocess.SubprocessError, etree.LxmlError, ValueError):
+        return {}
+    street = first(doc, './/span[contains(concat(" ",normalize-space(@class)," "), " address-line1 ")]')
+    return {"street_address": street} if street else {}
+
+
+def detail_fields_by_url(urls, loader, workers=4):
+    unique = list(dict.fromkeys(urls))
+    if not unique:
+        return {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(unique))) as pool:
+        return dict(zip(unique, pool.map(loader, unique)))
+
+
 def hope(url, source, borough):
+    pending = []
     for doc in pages(url):
         for card in doc.xpath(cls("views-row")):
             links = card.xpath('.//h3//a')
@@ -188,31 +227,85 @@ def hope(url, source, borough):
             day = first(card,cls("date")).strip(" |")
             hours = (first(card,cls("time")) or "").split(" - ")
             place = first(card,cls("field--name-field-areas")+"//a")
-            yield record(text(link),urljoin(url,link.get("href")),day,"volunteer_shift",
+            detail_url = urljoin(url,link.get("href"))
+            row = record(text(link),detail_url,day,"volunteer_shift",
                          description=("Serving: " + ", ".join(text(a) for a in card.xpath(cls("field--name-field-populations")+"//a"))) if card.xpath(cls("field--name-field-populations")+"//a") else None,
                          key=link.get("href")+"|"+day+"|"+hours[0], organizer=first(card,cls("affiliate")),
                          start_time=clock(hours[0]), end_time=clock(hours[1]) if len(hours)>1 else None,
                          location_text=place,borough=place, **card_fields(card, url))
+            pending.append((detail_url, row))
+    details = detail_fields_by_url((url for url, _row in pending), hope_detail_fields)
+    for detail_url, row in pending:
+        for field, value in details.get(detail_url, {}).items():
+            if value and not row.get(field):
+                row[field] = value
+        yield row
+
+
+def cares_session_record(item, source_url=None):
+    session_id = item.get("Id")
+    if source_url is None:
+        if not session_id:
+            return None
+        source_url = f"https://www.newyorkcares.org/project/{session_id}"
+    title = item.get("Public_Session_Name__c") or item.get("Public_Project_Name__tl")
+    day = item.get("Session_Start_Date__c")
+    start = salesforce_time(item.get("Session_Start_Time__c"), item.get("Session_Start_Time_Formatted__c"))
+    if not title or not day or not start:
+        return None
+    description = " ".join((item.get("Description__c") or "").split()) or None
+    organizer = (item.get("CommunityPartnerName__tl") or item.get("Community_Partner_Name__c")
+                 or item.get("Community_Partner_Name__tl"))
+    return record(
+        title, source_url, day, "volunteer_shift",
+        organizer=organizer,
+        start_time=start,
+        end_time=salesforce_time(item.get("Session_End_Time__c"), item.get("Session_End_Time_Formatted__c")),
+        end_date=item.get("Session_End_Date__c") or None,
+        location_text=item.get("Borough__c"), borough=item.get("Borough__c"),
+        venue_name=item.get("Location_Name__tl"),
+        description=description,
+        status="scheduled" if item.get("Status__c") == "Published" else "unconfirmed",
+    )
 
 
 def cares(url, source, borough):
+    parts = urlsplit(url)
+    match = re.search(r"/search/(\d+)", parts.path)
+    if not match:
+        raise ValueError("unsupported New York Cares search URL")
+    first_page = int(match.group(1))
+    endpoint = f"{parts.scheme}://{parts.netloc}/api/search"
     seen = set()
-    while url:
-        doc = fetch(url)
-        links = set(doc.xpath('//*[@data-occurrence_state]//a[h2]/@href'))
-        if not links - seen:
-            break
-        seen.update(links)
-        for card in doc.xpath('//*[@data-occurrence_state]'):
-            link = card.xpath('.//a[h2]')[0]
-            info = [text(p) for p in card.xpath('.//p[contains(@class,"flex-1")]')]
-            hours = (first(card,'.//time') or "").split("-")
-            yield record(text(link),urljoin(url,link.get("href")),re.search(r"[A-Za-z]{3} [A-Za-z]{3} \d{1,2} \d{4}", info[1])[0],"volunteer_shift",
-                         organizer=info[0],start_time=clock(hours[0]),end_time=clock(hours[-1]) if len(hours)>1 else None,
-                         borough=info[-1],location_text=info[-1],description=first(card,'.//p[contains(@class,"line-clamp-4")]'), **card_fields(card, url))
-        next_page = doc.xpath('//*[@data-page-index-in-endpoint-path]')
-        page = int(re.search(r'/search/(\d+)',url)[1])
-        url = re.sub(r'/search/\d+',f'/search/{page+1}',url) if next_page else None
+
+    def load_page(page):
+        payload = fetch_json(f"{endpoint}/{page}", timeout=20)
+        if not isinstance(payload, list) or not payload or not isinstance(payload[0], dict):
+            return []
+        rows = payload[0].get("data")
+        return rows if isinstance(rows, list) else []
+
+    page = first_page
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        while page <= first_page + 99:
+            numbers = list(range(page, page + 8))
+            batches = list(pool.map(load_page, numbers))
+            exhausted = False
+            for rows in batches:
+                if not rows:
+                    exhausted = True
+                    break
+                for item in rows:
+                    if not isinstance(item, dict):
+                        continue
+                    row = cares_session_record(item)
+                    if not row or row["source_url"] in seen:
+                        continue
+                    seen.add(row["source_url"])
+                    yield row
+            if exhausted:
+                break
+            page += len(numbers)
 
 
 def library(url,source,borough):
@@ -266,7 +359,7 @@ SOURCES = [
     ("Brooklyn CB17","https://cbbrooklyn.cityofnewyork.us/cb17/events/list/",board,"Brooklyn"),
     ("Manhattan CB4","https://cbmanhattan.cityofnewyork.us/cb4/events/list/",board,"Manhattan"),
     ("Hope for New York","https://volunteer.hfny.org/",hope,None),
-    ("New York Cares","https://www.newyorkcares.org/api/search/1?html=true&variant=full",cares,None),
+    ("New York Cares","https://www.newyorkcares.org/api/search/1",cares,None),
     ("Brooklyn Public Library","https://www.bklynlibrary.org/event-series/civic-engagement",library,"Brooklyn"),
     ("Bronx River Alliance","https://bronxriver.org/visit-the-river/calendar",bronx,"Bronx"),
     ("Forest Park Trust","https://theforestparktrust.squarespace.com/events",squarespace,"Queens"),
@@ -323,7 +416,7 @@ CREATE INDEX IF NOT EXISTS sources_by_event ON event_sources(event_id);
 
 # These calendars expose a distinct upcoming-events section. Only infer
 # disappearance within the dates we actually observed on that calendar.
-UPCOMING_CALENDARS = {"Forest Park Trust", "Hands Off NYC", "Riders Alliance"}
+UPCOMING_CALENDARS = {"Forest Park Trust", "Hands Off NYC", "Riders Alliance", "New York Cares"}
 
 BROAD_LOCATIONS = {
     "nyc", "new york", "new york city", "new york ny", "citywide",
@@ -691,21 +784,9 @@ def new_york_cares_sessions(source_url):
     for item in payload:
         if not isinstance(item, dict):
             continue
-        title = item.get("Public_Session_Name__c") or item.get("Public_Project_Name__tl")
-        day = item.get("Session_Start_Date__c")
-        start = salesforce_time(item.get("Session_Start_Time__c"), item.get("Session_Start_Time_Formatted__c"))
-        if not title or not day or not start:
-            continue
-        rows.append(record(
-            title, source_url, day, "volunteer_shift",
-            organizer=item.get("Community_Partner_Name__c") or item.get("Community_Partner_Name__tl"),
-            start_time=start,
-            end_time=salesforce_time(item.get("Session_End_Time__c"), item.get("Session_End_Time_Formatted__c")),
-            end_date=item.get("Session_End_Date__c") or None,
-            location_text=item.get("Borough__c"), borough=item.get("Borough__c"),
-            venue_name=item.get("Location_Name__tl"),
-            status="scheduled" if item.get("Status__c") == "Published" else "unconfirmed",
-        ))
+        row = cares_session_record(item, source_url)
+        if row:
+            rows.append(row)
     return rows
 
 

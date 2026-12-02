@@ -5,6 +5,7 @@ Inputs use ISO 8601 datetimes with an explicit UTC offset, for example
 2026-12-01T18:30:00-05:00. Outputs contain JSON-compatible values.
 """
 
+import concurrent.futures
 from dataclasses import asdict, fields
 from datetime import date, datetime, time, timezone
 from functools import lru_cache
@@ -12,6 +13,7 @@ import json
 from math import isfinite
 import os
 import re
+import time as time_module
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -46,6 +48,7 @@ class EventSearchTools:
     """Expose retrieval with the agent's configured ranker and local user store."""
 
     def __init__(self, store: UserStore, *, ranker, db_path=EVENT_DB_PATH, travel_time=None,
+                 weather_forecast=None, include_event_weather=False,
                  source_verifier_factory=live_source_verifier):
         if not callable(ranker):
             raise ValueError("ranker must be callable")
@@ -53,6 +56,8 @@ class EventSearchTools:
         self.ranker = ranker
         self.db_path = db_path
         self.travel_time = travel_time
+        self.weather_forecast = weather_forecast
+        self.include_event_weather = include_event_weather
         self.source_verifier_factory = source_verifier_factory
 
     def search_events(
@@ -76,7 +81,10 @@ class EventSearchTools:
         max_precipitation_probability (0–100) for the event's start hour.
         Leave setting unset unless the user requests an indoor/outdoor filter.
         With user approval, include_unknown_setting=True also allows shifts
-        whose setting could not be determined.
+        whose setting could not be determined. When include_event_weather is
+        enabled, each returned card and grouped occurrence also carries a
+        start-hour weather object with either forecast details or an explicit
+        unavailability status.
         """
         if not isinstance(query, str):
             raise ValueError("query must be a string")
@@ -130,13 +138,17 @@ class EventSearchTools:
                     raise ValueError("car departure_time must be in the future")
             travel_time = event_travel_time(origin, method, departure_time)
         ranking_query = "" if query.strip().casefold() == BROWSE_ALL_QUERY else query
-        return asdict(search_events(
+        weather = EventWeatherProvider(self.weather_forecast or get_weather_forecast)
+        result = asdict(search_events(
             ranking_query, EventFilters(**options), limit=min(limit, 8),
             user_store=self.store, db_path=self.db_path, ranker=self.ranker,
             travel_time=travel_time,
-            precipitation_probability=event_precipitation_probability(),
+            precipitation_probability=weather.precipitation_probability,
             verify_source=self.source_verifier_factory(),
         ))
+        if self.include_event_weather:
+            attach_event_weather(result.get("events") or [], weather)
+        return result
 
 
 class CalendarTools:
@@ -339,31 +351,191 @@ def event_travel_time(origin, method, departure_time):
     return minutes
 
 
-def event_precipitation_probability():
-    geocodes = lru_cache(maxsize=None)(geocode_location)
+WEATHER_DETAIL_KEYS = (
+    "status", "provider", "location", "date_time", "resolved_location",
+    "forecast_start", "forecast_end", "conditions", "temperature",
+    "feels_like_temperature", "precipitation", "wind", "relative_humidity",
+    "error_code",
+)
 
-    @lru_cache(maxsize=None)
-    def lookup(location, start_hour):
-        forecast = get_weather_forecast(location, start_hour, _geocode=geocodes)
-        if forecast.get("status") != "ok":
-            return None
-        percent = ((forecast.get("precipitation") or {}).get("probability") or {}).get("percent")
-        return percent if type(percent) in (int, float) else None
 
-    def probability(event):
-        location = event_location(event)
-        if not location or not event["start_time"]:
+def public_weather_details(result):
+    """Return the JSON-safe forecast contract exposed on event cards."""
+    if not isinstance(result, dict):
+        return {"status": "forecast_unavailable"}
+    details = {key: result.get(key) for key in WEATHER_DETAIL_KEYS
+               if result.get(key) is not None}
+    if "status" not in details:
+        details["status"] = "forecast_unavailable"
+    return details
+
+
+class EventWeatherProvider:
+    """Resolve and cache occurrence start-hour forecasts for one search."""
+
+    def __init__(self, forecast):
+        if not callable(forecast):
+            raise ValueError("weather forecast provider must be callable")
+        self.forecast = forecast
+        self.geocodes = lru_cache(maxsize=None)(geocode_location)
+        self.lookup = lru_cache(maxsize=None)(self._fetch)
+        self.failures = {}
+        self.systemic_failure = None
+
+    def _fetch(self, location, start_hour):
+        if self.forecast is get_weather_forecast:
+            return self.forecast(location, start_hour, _geocode=self.geocodes)
+        return self.forecast(location, start_hour)
+
+    @staticmethod
+    def _start_hour(event):
+        if not event.get("start_date") or not event.get("start_time"):
             return None
         try:
             start = datetime.fromisoformat(f"{event['start_date']}T{event['start_time']}")
             if start.tzinfo is None:
                 start = start.replace(tzinfo=ZoneInfo(event["timezone"]))
-        except (ValueError, ZoneInfoNotFoundError):
+        except (ValueError, KeyError, ZoneInfoNotFoundError):
             return None
-        start_hour = start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
-        return lookup(location, start_hour.isoformat())
+        return start.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
-    return probability
+    def prepare(self, event):
+        """Return an immediate status plus no key, or None plus a lookup key."""
+        mode = event.get("resolved_attendance_mode") or event.get("attendance_mode")
+        if mode == "online":
+            return {"status": "not_applicable_online"}, None
+        location = event_location(event)
+        if not location:
+            return {"status": "location_unavailable"}, None
+        start_hour = self._start_hour(event)
+        if start_hour is None:
+            return {"status": "time_unavailable", "location": location}, None
+        start_iso = start_hour.isoformat()
+        current_hour = utc_now().replace(minute=0, second=0, microsecond=0)
+        hours = int((start_hour - current_hour).total_seconds() // 3600) + 1
+        if not 1 <= hours <= 240:
+            return {"status": "outside_forecast_window",
+                    "location": location, "date_time": start_iso}, None
+        return None, (location, start_iso)
+
+    def tracked_lookup(self, location, start_hour):
+        key = (location, start_hour)
+        if key in self.failures:
+            raise self.failures[key]
+        if self.systemic_failure is not None:
+            raise self.systemic_failure
+        try:
+            return self.lookup(location, start_hour)
+        except (ProviderError, ValueError) as error:
+            self.failures[key] = error
+            if isinstance(error, ProviderError) and error.code in {
+                "missing_key", "access_denied", "rate_limit_or_quota", "timeout",
+            }:
+                self.systemic_failure = error
+            raise
+
+    def forecast_for_event(self, event):
+        immediate, key = self.prepare(event)
+        if immediate is not None:
+            return immediate
+        return self.tracked_lookup(*key)
+
+    def precipitation_probability(self, event):
+        forecast = self.forecast_for_event(event)
+        if forecast.get("status") != "ok":
+            return None
+        percent = ((forecast.get("precipitation") or {}).get("probability") or {}).get("percent")
+        return percent if type(percent) in (int, float) else None
+
+    def public_lookup(self, location, start_hour):
+        """Fetch one cached forecast without letting enrichment break search."""
+        unavailable = {"location": location, "date_time": start_hour}
+        try:
+            return public_weather_details(self.tracked_lookup(location, start_hour))
+        except ProviderError as error:
+            return dict(unavailable, status="provider_error", error_code=error.code)
+        except ValueError:
+            return dict(unavailable, status="invalid_arguments")
+        except Exception:
+            return dict(unavailable, status="provider_error", error_code="service_failure")
+
+
+def event_precipitation_probability(forecast=None):
+    """Compatibility wrapper for callers that only need the filter callback."""
+    provider = EventWeatherProvider(forecast or get_weather_forecast)
+    return provider.precipitation_probability
+
+
+def _occurrence_event_copy(card, option):
+    """Combine a sparse grouped occurrence with its series location metadata."""
+    merged = dict(card)
+    for key in (
+        "event_id", "start_date", "start_time", "end_date", "end_time",
+        "timezone", "registration_url", "display_location", "venue_name",
+        "street_address", "location_text", "borough", "attendance_mode",
+        "resolved_attendance_mode", "setting",
+    ):
+        if option.get(key) is not None:
+            merged[key] = option[key]
+    return merged
+
+
+def attach_event_weather(events, provider, *, max_workers=4, timeout=10):
+    """Attach occurrence-specific weather objects to search-result cards.
+
+    The provider is shared with precipitation filtering, so a hard weather
+    filter does not cause a second provider request for the same forecast hour.
+    Immediate statuses (online, missing place/time) cost no provider call;
+    distinct in-window location/hour pairs are fetched with bounded parallelism.
+    Enrichment has its own deadline so a slow weather provider cannot make an
+    otherwise successful search unavailable.
+    """
+    pending = []
+
+    def prepare(target, event):
+        immediate, key = provider.prepare(event)
+        if immediate is not None:
+            target["weather"] = public_weather_details(immediate)
+        else:
+            pending.append((target, key))
+
+    for event in events:
+        prepare(event, event)
+        for option in event.get("occurrences") or []:
+            prepare(option, _occurrence_event_copy(event, option))
+
+    keys = list(dict.fromkeys(key for _target, key in pending))
+    if not keys:
+        return
+    executor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=min(max_workers, len(keys)))
+    futures = {
+        key: executor.submit(provider.public_lookup, *key)
+        for key in keys
+    }
+    deadline = time_module.monotonic() + timeout
+    by_key = {}
+    try:
+        for key, future in futures.items():
+            location, start_hour = key
+            try:
+                remaining = deadline - time_module.monotonic()
+                if future.done():
+                    by_key[key] = future.result(timeout=0)
+                elif remaining <= 0:
+                    raise concurrent.futures.TimeoutError()
+                else:
+                    by_key[key] = future.result(timeout=remaining)
+            except concurrent.futures.TimeoutError:
+                by_key[key] = {"status": "timeout", "location": location,
+                               "date_time": start_hour}
+            except Exception:
+                by_key[key] = {"status": "provider_error", "error_code": "service_failure",
+                               "location": location, "date_time": start_hour}
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
+    for target, key in pending:
+        target["weather"] = dict(by_key[key])
 
 
 def get_travel_time(

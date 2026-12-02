@@ -5,13 +5,14 @@ borough wording. They do not replace the interpreter's broader language
 understanding, and they never invent event facts or unsupported constraints.
 """
 
+from datetime import date
 import re
 
 from conversation_terms import BOROUGHS, DAY_NAMES
 
 GENERIC_TARGET_WORDS = {
     "add", "save", "put", "schedule", "calendar", "entry", "event", "shift",
-    "the", "that", "this", "it", "my", "to", "from", "on", "in", "a", "an",
+    "the", "that", "this", "it", "my", "to", "from", "on", "in", "of", "a", "an",
 }
 
 REFERENCE_TARGET_WORDS = GENERIC_TARGET_WORDS | {
@@ -26,10 +27,19 @@ ORDINAL_POSITIONS = {
     "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10,
 }
 
-REFERENCE_TIME_WORDS = set(DAY_NAMES) | {
+MONTH_NAMES = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2,
+    "march": 3, "mar": 3, "april": 4, "apr": 4, "may": 5,
+    "june": 6, "jun": 6, "july": 7, "jul": 7, "august": 8,
+    "aug": 8, "september": 9, "sep": 9, "sept": 9,
+    "october": 10, "oct": 10, "november": 11, "nov": 11,
+    "december": 12, "dec": 12,
+}
+
+REFERENCE_TIME_WORDS = (set(DAY_NAMES) | set(MONTH_NAMES) | {
     "today", "tomorrow", "morning", "afternoon", "evening", "tonight",
     "noon", "midnight", "am", "pm", "a", "p", "m",
-}
+})
 
 
 def _stem_token(token):
@@ -47,8 +57,12 @@ def _stemmed_tokens(text):
 def _reference_parts(text):
     """Meaningful reference words, preserving order and simple plural variants."""
     parts = []
-    for token in _stemmed_tokens(text):
-        if (token.isdigit() or token in REFERENCE_TARGET_WORDS
+    tokens = _stemmed_tokens(text)
+    for index, token in enumerate(tokens):
+        ordinal_suffix = (token in {"st", "nd", "rd", "th"}
+                          and index > 0 and tokens[index - 1].isdigit())
+        if (token.isdigit() or re.fullmatch(r"\d+(?:st|nd|rd|th)", token)
+                or ordinal_suffix or token in REFERENCE_TARGET_WORDS
                 or token in REFERENCE_TIME_WORDS):
             continue
         if token not in parts:
@@ -170,6 +184,55 @@ def _position_resolution(candidates, lower):
     return None, []
 
 
+def _month_date_references(lower):
+    """Extract explicit month/day references, with an optional year.
+
+    References without a year intentionally match that month/day in any year;
+    the bounded candidate list is what determines whether the reference is
+    ambiguous. This keeps wording like “December 12” useful without guessing
+    a year the user did not state.
+    """
+    month_pattern = "|".join(sorted(MONTH_NAMES, key=len, reverse=True))
+    references = []
+
+    def add(month_value, day_value, year_value):
+        month = (MONTH_NAMES.get(month_value) if isinstance(month_value, str)
+                 else int(month_value))
+        day_number = int(day_value)
+        year = int(year_value) if year_value else None
+        try:
+            date(year or 2000, month, day_number)
+        except (TypeError, ValueError):
+            return
+        reference = (month, day_number, year)
+        if reference not in references:
+            references.append(reference)
+
+    for match in re.finditer(
+            rf"\b({month_pattern})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?"
+            rf"(?:\s*,?\s*(20\d{{2}}))?\b", lower):
+        add(match.group(1), match.group(2), match.group(3))
+    for match in re.finditer(
+            rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({month_pattern})\.?"
+            rf"(?:\s*,?\s*(20\d{{2}}))?\b", lower):
+        add(match.group(2), match.group(1), match.group(3))
+    for match in re.finditer(
+            r"\b(\d{1,2})/(\d{1,2})(?:/(20\d{2}))?\b", lower):
+        add(int(match.group(1)), match.group(2), match.group(3))
+    return references
+
+
+def _matches_month_date(day_value, references):
+    try:
+        parsed = date.fromisoformat(str(day_value))
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parsed.month == month and parsed.day == day_number
+        and (year is None or parsed.year == year)
+        for month, day_number, year in references)
+
+
 def _filter_reference_times(candidates, lower, *, weekday, day, start_time):
     """Apply day/date/time words in a natural reference to candidate records."""
     filtered = candidates
@@ -183,18 +246,30 @@ def _filter_reference_times(candidates, lower, *, weekday, day, start_time):
         filtered = [item for item in filtered
                     if day(item) == explicit_date.group(1)]
 
-    clock = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", lower)
-    if clock:
-        hour = int(clock.group(1))
-        if clock.group(3) == "pm" and hour != 12:
-            hour += 12
-        if clock.group(3) == "am" and hour == 12:
-            hour = 0
-        prefix = f"{hour:02d}:{clock.group(2) or '00'}"
+    month_dates = _month_date_references(lower)
+    if month_dates:
+        filtered = [item for item in filtered
+                    if _matches_month_date(day(item), month_dates)]
+
+    clock24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", lower)
+    clock = None
+    if clock24:
+        prefix = f"{int(clock24.group(1)):02d}:{clock24.group(2)}"
         filtered = [item for item in filtered
                     if (start_time(item) or "").startswith(prefix)]
+    else:
+        clock = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", lower)
+        if clock:
+            hour = int(clock.group(1))
+            if clock.group(3) == "pm" and hour != 12:
+                hour += 12
+            if clock.group(3) == "am" and hour == 12:
+                hour = 0
+            prefix = f"{hour:02d}:{clock.group(2) or '00'}"
+            filtered = [item for item in filtered
+                        if (start_time(item) or "").startswith(prefix)]
 
-    generic = not (mentioned_days or explicit_date or clock)
+    generic = not (mentioned_days or explicit_date or month_dates or clock24 or clock)
     return filtered, generic
 
 

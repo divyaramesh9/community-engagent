@@ -54,14 +54,13 @@ class CalendarWorkflow:
 
         state = pending.get("state")
         if state == "choose_event":
-            allowed = set(pending.get("candidate_ids") or [])
-            pool = [item for item in session.last_occurrences
-                    if item.get("event_id") in allowed]
+            pool = self._pending_occurrence_pool(session, pending)
             occurrence, matches = self._resolve_occurrence(
                 session, {"target": text}, candidates=pool)
             if occurrence is None:
                 if matches:
                     pending["candidate_ids"] = [item["event_id"] for item in matches]
+                    pending["candidates"] = [dict(item) for item in matches]
                     session.pending_calendar = pending
                     choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
                     return self._reply(
@@ -239,6 +238,7 @@ class CalendarWorkflow:
                 session.pending_calendar = {
                     "state": "choose_event", "calendar": calendar,
                     "candidate_ids": [item["event_id"] for item in matches],
+                    "candidates": [dict(item) for item in matches],
                 }
                 choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
                 return self._reply(

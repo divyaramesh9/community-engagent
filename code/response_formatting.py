@@ -44,8 +44,8 @@ def _public_schedule(event):
     fields = {key: event.get(key) for key in (
         "event_id", "display_location", "resolved_attendance_mode", "setting",
         "venue_name", "street_address", "location_text", "attendance_mode",
-        "start_date", "start_time", "end_date", "end_time", "timezone",
-        "travel_minutes", "precipitation_probability",
+        "borough", "start_date", "start_time", "end_date", "end_time", "timezone",
+        "travel_minutes", "precipitation_probability", "weather",
     )}
     fields.update({
         "display_location": fields["display_location"] or "Location not published",

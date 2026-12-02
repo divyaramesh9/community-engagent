@@ -142,6 +142,7 @@ class PreferenceFeedbackWorkflow:
                 session.pending_calendar = {
                     "state": "choose_event", "kind": "feedback", "calendar": feedback,
                     "candidate_ids": [item["event_id"] for item in matches],
+                    "candidates": [dict(item) for item in matches],
                 }
                 choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
                 return self._reply(

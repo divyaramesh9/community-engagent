@@ -30,6 +30,46 @@ with:
 - `error` (boolean): true for a recoverable backend failure.
 - `trace` (object): development diagnostics; not normal user UI.
 
+### Event-card weather data
+
+The demo server attaches a `weather` object to every returned event card and to
+each nested object in that card's `occurrences` array. On a grouped card, the
+top-level object describes the representative occurrence; always prefer the
+nested occurrence's own `weather` when rendering a specific row. The occurrence
+`start_date`, `start_time`, and `timezone` fields remain the authoritative event
+time. Weather `date_time` is the UTC start hour sent to the provider.
+
+When `weather.status` is `"ok"`, available fields can include:
+
+```json
+{
+  "status": "ok",
+  "provider": "Google Maps Weather",
+  "location": "requested venue/address text",
+  "resolved_location": "provider-resolved place",
+  "date_time": "UTC start hour requested",
+  "forecast_start": "ISO interval start",
+  "forecast_end": "ISO interval end",
+  "conditions": "Cloudy",
+  "temperature": {"degrees": 48.2, "unit": "FAHRENHEIT"},
+  "feels_like_temperature": {"degrees": 44.0, "unit": "FAHRENHEIT"},
+  "precipitation": {"probability": {"percent": 20}},
+  "wind": {"speed": {"value": 8, "unit": "MILES_PER_HOUR"}},
+  "relative_humidity": 61
+}
+```
+
+Individual detail fields may be absent when the provider omits them; do not
+treat missing values as zero. Non-ok statuses include `not_applicable_online`,
+`location_unavailable`, `time_unavailable`, `outside_forecast_window`,
+`location_not_found`, `forecast_unavailable`, `timeout`, `invalid_arguments`,
+and `provider_error` with an `error_code`. The forecast covers the occurrence's
+start-hour interval only, not necessarily the whole event, and it is not a
+cancellation prediction. The backend never substitutes current weather or mock
+weather for an unavailable event-time forecast. If the demo is deliberately
+started with `--no-event-weather`, the field may be absent or null, so
+feature-detect it rather than assuming every deployment enables prefetching.
+
 `travel_weather` shape (`timing` is normally `depart_now`,
 `requested_departure`, or `time_independent`):
 

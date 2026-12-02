@@ -36,8 +36,9 @@ The review bundle includes a dated public event catalog and a standalone Gemini 
 
 The demo now includes the working event-search conversation plus persistent
 preferences, explicit like/dismiss feedback, a local calendar, conversational
-calendar proposals, trusted browser confirmation, standalone travel/weather
-follow-ups, bounded diagnostics, and source-refresh freshness. It remains a local,
+calendar proposals, trusted browser confirmation, occurrence-level weather
+details on event cards, standalone travel/weather follow-ups, bounded
+diagnostics, and source-refresh freshness. It remains a local,
 single-user demo: the server-issued session ID and CSRF token are bearer demo
 credentials, not production authentication or multi-user authorization.
 
@@ -56,6 +57,17 @@ verification on. For a synthetic fixture catalog, use `--no-verify` and point
 (enables the Gemini interpreter; otherwise the offline rule fallback handles
 simple phrasing) and `GOOGLE_MAPS_API_KEY` (enables live travel/weather checks).
 Do not put either value in the browser, database, or repository.
+
+Search-response event cards include a `weather` object on the card and on each
+nested occurrence. The backend checks only physical events whose start hour is
+inside Google's 240-hour hourly forecast window, caches repeated location/hour
+lookups within a search, and fetches distinct lookups with bounded parallelism.
+Online, vague-location, out-of-window, unavailable, and provider-error cases are
+explicit statuses rather than fabricated forecasts. These automatic card lookups
+can use Google Weather API quota when the key is configured; without the key,
+in-window physical events report `provider_error` with `missing_key` instead.
+Start with `--no-event-weather` to disable those automatic card lookups while
+keeping standalone travel/weather follow-ups available.
 
 Activate the venv (or substitute `.venv/bin/python` below) before running the
 checks, because the project requires modern Python syntax. Runtime modules stay
