@@ -180,23 +180,21 @@ function when(e) {
   t += ' ' + (e.timezone || '');
   return t;
 }
-async function feedback(eventId, reaction, button) {
-  if (reaction === 'dismiss' && !button.dataset.actionId) button.dataset.actionId = crypto.randomUUID();
+async function feedback(eventId, button) {
+  if (!button.dataset.actionId) button.dataset.actionId = crypto.randomUUID();
   try {
-    await post('/api/feedback', {event_id: eventId, reaction: reaction,
-                                 action_id: button.dataset.actionId || null});
-    button.disabled = true; button.textContent = reaction === 'like' ? 'Liked' : 'Dismissed';
+    await post('/api/feedback', {event_id: eventId, reaction: 'dismiss',
+                                 action_id: button.dataset.actionId});
+    button.disabled = true; button.textContent = 'Dismissed';
   } catch (e) { add('bot err', 'Feedback was not saved: ' + e.message + '. You can retry the same button.'); }
 }
 function occurrenceControls(o, host) {
   const row = document.createElement('span');
-  const like = document.createElement('button'); like.textContent = 'Like';
   const dismiss = document.createElement('button'); dismiss.textContent = 'Dismiss';
-  like.onclick = () => feedback(o.event_id, 'like', like);
-  dismiss.onclick = () => feedback(o.event_id, 'dismiss', dismiss);
+  dismiss.onclick = () => feedback(o.event_id, dismiss);
   const addcal = document.createElement('button'); addcal.textContent = 'Add to calendar';
   addcal.onclick = () => proposeAdd(o.event_id);
-  row.append(like, dismiss, addcal); host.appendChild(row);
+  row.append(dismiss, addcal); host.appendChild(row);
 }
 function occurrenceRow(o, parent, occurrencePosition) {
   const od = document.createElement('div'); od.className = 'occ';
