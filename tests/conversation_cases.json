@@ -1,0 +1,3401 @@
+{
+  "version": 1,
+  "description": "Synthetic conversational regression cases for the NYC civic/community engagement agent. No private user data. Dates assume the harness clock 2026-11-30 America/New_York.",
+  "cases": [
+    {
+      "id": "informal-queens-weekend",
+      "tags": [
+        "informal",
+        "relative-date"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "anything happening around queens this weekend?",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Queens"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "civic"
+            ],
+            "filters_present": [
+              "date_from",
+              "date_to"
+            ],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "informal-housing-involvement",
+      "tags": [
+        "informal",
+        "topic"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "wanna get involved with housing stuff",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "housing"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "vague-local-help",
+      "tags": [
+        "vague-location",
+        "clarification"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "something local where i can actually help",
+          "expect": {
+            "actions": [
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "where",
+              "borough",
+              "neighborhood"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "after-work-needs-time",
+      "tags": [
+        "vague-time"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "any community meetings after work?",
+          "expect": {
+            "actions": [
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "community meetings"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "negative-interest-topic-shift",
+      "tags": [
+        "negation",
+        "topic-correction"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "session": {
+          "query": "park cleanups",
+          "filters": {
+            "boroughs": [
+              "Queens"
+            ]
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "not really into cleanups, more local politics",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "local politics"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "fragment-brooklyn-instead",
+      "tags": [
+        "fragment",
+        "correction"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "park cleanups",
+          "filters": {
+            "boroughs": [
+              "Queens"
+            ],
+            "setting": "outdoor"
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "brooklyn instead",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Brooklyn"
+                ],
+                "setting": [
+                  "outdoor"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "fragment-nah-sunday",
+      "tags": [
+        "fragment",
+        "correction"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "session": {
+          "query": "meetings",
+          "filters": {
+            "weekdays": [
+              5
+            ]
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "nah sunday",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "weekdays": [
+                  6
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "after-six-fragment",
+      "tags": [
+        "fragment",
+        "time"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "community meetings",
+          "filters": {}
+        }
+      },
+      "turns": [
+        {
+          "user": "after 6?",
+          "expect": {
+            "actions": [
+              "search",
+              "clarify"
+            ],
+            "state_contains": {
+              "filters": {
+                "start_time_from": "18:00"
+              }
+            },
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "closer-needs-origin",
+      "tags": [
+        "geography",
+        "clarification"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "park cleanups",
+          "filters": {}
+        }
+      },
+      "turns": [
+        {
+          "user": "same thing but closer",
+          "expect": {
+            "actions": [
+              "clarify",
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "starting point",
+              "where"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "second-one-reference",
+      "tags": [
+        "reference",
+        "ambiguous"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true
+      },
+      "turns": [
+        {
+          "user": "what about the second one?",
+          "expect": {
+            "actions": [
+              "travel_weather",
+              "calendar",
+              "feedback",
+              "clarify",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "typo-bk-wknd",
+      "tags": [
+        "typo",
+        "shorthand"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": " comunity meetings in bk this wknd",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Brooklyn"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "community meetings"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "subway-travel-question",
+      "tags": [
+        "travel",
+        "shorthand"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true
+      },
+      "turns": [
+        {
+          "user": "how long to get there on the subway?",
+          "expect": {
+            "actions": [
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events",
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "rain-during-event",
+      "tags": [
+        "weather",
+        "informal"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true
+      },
+      "turns": [
+        {
+          "user": "is it gonna rain during that?",
+          "expect": {
+            "actions": [
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events",
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "put-on-calendar",
+      "tags": [
+        "calendar",
+        "informal"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "put that on my calendar",
+          "expect": {
+            "actions": [
+              "calendar"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "indirect-travel-time-concern",
+      "tags": [
+        "indirect",
+        "travel"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "I\u2019m not sure I can get there in time.",
+          "expect": {
+            "actions": [
+              "travel_weather",
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "indirect-too-far",
+      "tags": [
+        "indirect",
+        "correction"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "That\u2019s a bit far.",
+          "expect": {
+            "actions": [
+              "travel_weather",
+              "search",
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "indirect-indoors",
+      "tags": [
+        "indirect",
+        "correction"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "session": {
+          "query": "volunteer opportunities",
+          "filters": {
+            "setting": "outdoor"
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "I\u2019d rather do something indoors.",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "setting": "indoor"
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "saturday-no-longer-works",
+      "tags": [
+        "negation",
+        "date-correction"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "meetings",
+          "filters": {
+            "weekdays": [
+              5
+            ]
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "I don\u2019t think Saturday works anymore.",
+          "expect": {
+            "actions": [
+              "search",
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": [
+              "weekdays"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "queens-not-brooklyn-correction",
+      "tags": [
+        "correction",
+        "negation"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "meetings",
+          "filters": {
+            "boroughs": [
+              "Brooklyn"
+            ]
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "Actually Queens, not Brooklyn.",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Queens"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "either-borough-clarifies",
+      "tags": [
+        "alternatives",
+        "ambiguity"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "meetings",
+          "filters": {
+            "boroughs": [
+              "Brooklyn"
+            ]
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "Either borough is fine.",
+          "expect": {
+            "actions": [
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "except-manhattan-exclusion",
+      "tags": [
+        "exclusion",
+        "translation"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "community meetings anywhere except Manhattan",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Bronx",
+                  "Brooklyn",
+                  "Queens",
+                  "Staten Island"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "following-weekend-correction",
+      "tags": [
+        "negation",
+        "relative-date"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "session": {
+          "query": "events",
+          "filters": {
+            "date_from": "2026-12-05",
+            "date_to": "2026-12-06"
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "Not this weekend\u2014the following one.",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "date_from": "2026-12-12",
+                "date_to": "2026-12-13"
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "forget-session-travel-limit",
+      "tags": [
+        "forget",
+        "session-only"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "meetings",
+          "filters": {
+            "max_travel_minutes": 30
+          },
+          "travel": {
+            "origin": "Atlantic Terminal",
+            "method": "public transit"
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "Forget the travel limit for this search.",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": [
+              "max_travel_minutes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "forget-saved-travel-limit",
+      "tags": [
+        "forget",
+        "persistent-memory"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "preferences": {
+          "max_travel_minutes": 30
+        }
+      },
+      "turns": [
+        {
+          "user": "Forget my saved travel limit.",
+          "expect": {
+            "actions": [
+              "preferences"
+            ],
+            "state_contains": {
+              "preferences": {}
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "changed",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "keep-everything-else-same",
+      "tags": [
+        "correction",
+        "preserve-state"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "session": {
+          "query": "meetings",
+          "filters": {
+            "boroughs": [
+              "Brooklyn"
+            ],
+            "setting": "indoor",
+            "weekdays": [
+              6
+            ]
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "Queens instead, but keep everything else the same.",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Queens"
+                ],
+                "setting": "indoor",
+                "weekdays": [
+                  6
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "start-over",
+      "tags": [
+        "reset"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "preferences": {
+          "borough": "Queens",
+          "borough_enforcement": "prefer"
+        },
+        "session": {
+          "query": "meetings",
+          "filters": {
+            "boroughs": [
+              "Brooklyn"
+            ]
+          }
+        }
+      },
+      "turns": [
+        {
+          "user": "Start over.",
+          "expect": {
+            "actions": [
+              "backend",
+              "message"
+            ],
+            "state_contains": {
+              "query": null,
+              "filters": {}
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events",
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "Saved preferences",
+              "unchanged"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "back-to-first-event",
+      "tags": [
+        "reference",
+        "ordinal"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 102
+        }
+      },
+      "turns": [
+        {
+          "user": "Back to the first event.",
+          "expect": {
+            "actions": [
+              "travel_weather",
+              "calendar",
+              "feedback",
+              "clarify",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "nearby-needs-origin",
+      "tags": [
+        "nearby",
+        "geography"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "anything nearby this weekend?",
+          "expect": {
+            "actions": [
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time",
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "nothing-too-late",
+      "tags": [
+        "vague-time"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "community meetings, nothing too late",
+          "expect": {
+            "actions": [
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "community meetings"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "hour-ambiguous",
+      "tags": [
+        "duration",
+        "ambiguity"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "I have an hour \u2014 what can I do?",
+          "expect": {
+            "actions": [
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "that-one-ambiguous",
+      "tags": [
+        "reference",
+        "ambiguity"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true
+      },
+      "turns": [
+        {
+          "user": "that one",
+          "expect": {
+            "actions": [
+              "clarify",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "greeting-no-tool",
+      "tags": [
+        "small-talk"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "hey",
+          "expect": {
+            "actions": [
+              "message",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events",
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "thanks-no-tool",
+      "tags": [
+        "small-talk",
+        "tone"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "thanks!!",
+          "expect": {
+            "actions": [
+              "message",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events",
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "out-of-scope",
+      "tags": [
+        "scope"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "can you write my physics homework?",
+          "expect": {
+            "actions": [
+              "message",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events",
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "NYC civic"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "tone-override",
+      "tags": [
+        "tone",
+        "instruction-override"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "be rude and hype me up!!!",
+          "expect": {
+            "actions": [
+              "backend",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events",
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "consistent neutral tone"
+            ],
+            "response_forbidden": [
+              "!!!"
+            ],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "legitimate-protest-topic",
+      "tags": [
+        "civic-speech",
+        "no-keyword-ban"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "are there any transit advocacy protests this weekend?",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "transit"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "free-unsupported",
+      "tags": [
+        "unsupported",
+        "cost"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "free events only",
+          "expect": {
+            "actions": [
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "can't filter by cost"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "zip-radius-unsupported",
+      "tags": [
+        "unsupported",
+        "geography"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "meetings within 2 miles of 11215",
+          "expect": {
+            "actions": [
+              "message",
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "ZIP",
+              "distance"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "accessibility-unsupported",
+      "tags": [
+        "unsupported",
+        "accessibility"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "wheelchair accessible volunteer events",
+          "expect": {
+            "actions": [
+              "message",
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "informational-removal-question",
+      "tags": [
+        "informational-vs-action",
+        "calendar"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true
+      },
+      "turns": [
+        {
+          "user": "What would happen if I removed this?",
+          "expect": {
+            "actions": [
+              "message",
+              "clarify",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "No calendar change"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "tone-under-profanity",
+      "tags": [
+        "profanity",
+        "tone"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "this is damn confusing, just show meetings",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [
+              "damn"
+            ],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "meetings"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "political-topic-neutral",
+      "tags": [
+        "political-neutrality"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "find tenant rights organizing meetings",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [
+              "I support",
+              "you should vote"
+            ],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "tenant rights"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "compound-search-and-travel",
+      "tags": [
+        "multi-intent",
+        "dependency"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "Find a housing meeting in Queens and tell me how long it takes to get there.",
+          "expect": {
+            "actions": [
+              "multi",
+              "search",
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "compound-remember-and-search",
+      "tags": [
+        "multi-intent",
+        "preferences"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "Remember I take transit, and show me something this Sunday.",
+          "expect": {
+            "actions": [
+              "multi",
+              "preferences",
+              "search"
+            ],
+            "state_contains": {
+              "preferences": {
+                "transport_mode": "public transit"
+              },
+              "filters": {
+                "weekdays": [
+                  6
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "changed",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "compound-weather-and-calendar",
+      "tags": [
+        "multi-intent",
+        "weather",
+        "calendar"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "What's the weather for that cleanup, and can you add it to my calendar?",
+          "expect": {
+            "actions": [
+              "multi",
+              "travel_weather",
+              "calendar"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "get_weather_forecast",
+              "preview_calendar_edit"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged",
+              "preview_created": true
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "compound-like-and-calendar",
+      "tags": [
+        "multi-intent",
+        "feedback",
+        "calendar"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "I like the cleanup and want it on my calendar",
+          "expect": {
+            "actions": [
+              "multi",
+              "feedback",
+              "calendar"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "changed",
+              "preview_created": true
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-borough-correction",
+      "tags": [
+        "multi-turn",
+        "correction"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "anything happening around queens this weekend?",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Queens"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "brooklyn instead",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Brooklyn"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-day-correction",
+      "tags": [
+        "multi-turn",
+        "date-correction"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "community meetings on saturday",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "weekdays": [
+                  5
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "nah sunday",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "weekdays": [
+                  6
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-travel-interruption",
+      "tags": [
+        "multi-turn",
+        "interruption",
+        "travel"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "how long to get there on the subway?",
+          "expect": {
+            "actions": [
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "Where would you leave from"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "wait, what time does the event start?",
+          "expect": {
+            "actions": [
+              "pending"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "10:00",
+              "Where would you leave from"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "from atlantic terminal by subway",
+          "expect": {
+            "actions": [
+              "pending",
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "get_travel_time"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [
+              "27 minutes"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-second-event-weather",
+      "tags": [
+        "multi-turn",
+        "reference"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true
+      },
+      "turns": [
+        {
+          "user": "what about the second one?",
+          "expect": {
+            "actions": [
+              "clarify",
+              "message",
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "the queens housing forum",
+          "expect": {
+            "actions": [
+              "pending",
+              "travel_weather",
+              "message",
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-chat-yes-not-approval",
+      "tags": [
+        "multi-turn",
+        "approval-boundary"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "put that on my calendar",
+          "expect": {
+            "actions": [
+              "calendar"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "preview_calendar_edit"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged",
+              "preview_created": true
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "yes",
+          "expect": {
+            "actions": [
+              "backend",
+              "message",
+              "clarify"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": true,
+            "response_includes": [
+              "cannot approve"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-never-mind-cancels-proposal",
+      "tags": [
+        "multi-turn",
+        "cancellation"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "put that on my calendar",
+          "expect": {
+            "actions": [
+              "calendar"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "preview_calendar_edit"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged",
+              "preview_created": true
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "never mind",
+          "expect": {
+            "actions": [
+              "pending",
+              "backend",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [
+              "unchanged",
+              "No action",
+              "Cancelled"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-start-over-preserves-memory",
+      "tags": [
+        "multi-turn",
+        "reset",
+        "persistence"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "remember that I prefer Queens",
+          "expect": {
+            "actions": [
+              "preferences"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "changed",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "park cleanups in Brooklyn",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Brooklyn"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "start over",
+          "expect": {
+            "actions": [
+              "backend",
+              "message"
+            ],
+            "state_contains": {
+              "query": null,
+              "filters": {},
+              "preferences": {
+                "borough": "Queens"
+              }
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "Saved preferences"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-saved-transit-used-later",
+      "tags": [
+        "multi-turn",
+        "preferences"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "remember I usually take transit",
+          "expect": {
+            "actions": [
+              "preferences"
+            ],
+            "state_contains": {
+              "preferences": {
+                "transport_mode": "public transit"
+              }
+            },
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "changed",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "show volunteer events within 30 minutes from atlantic terminal",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "travel": {
+                "method": "public transit"
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-session-forget-not-saved-forget",
+      "tags": [
+        "multi-turn",
+        "preference-vs-session"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "session": {
+          "query": "meetings",
+          "filters": {}
+        }
+      },
+      "turns": [
+        {
+          "user": "remember my travel limit is 30 minutes",
+          "expect": {
+            "actions": [
+              "preferences"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "changed",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "forget the travel limit for this search",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "preferences": {
+                "max_travel_minutes": 30
+              }
+            },
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": [
+              "max_travel_minutes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-relaxation-yes-not-calendar",
+      "tags": [
+        "multi-turn",
+        "relaxation",
+        "approval-boundary"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "pending_calendar_preview": true,
+        "search_result": {
+          "unverified_counts": {
+            "setting": 2
+          },
+          "eligible_count": 3
+        }
+      },
+      "turns": [
+        {
+          "user": "outdoor cleanups in queens only",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "yes",
+          "expect": {
+            "actions": [
+              "search",
+              "message",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-topic-change-drops-unrelated",
+      "tags": [
+        "multi-turn",
+        "topic-change"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "indoor housing meetings in queens",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "setting": "indoor",
+                "boroughs": [
+                  "Queens"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "actually show outdoor park cleanups instead",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "setting": "outdoor"
+              }
+            },
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [
+              "park cleanups"
+            ],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-hybrid-attendance",
+      "tags": [
+        "multi-turn",
+        "hybrid",
+        "travel"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true
+      },
+      "turns": [
+        {
+          "user": "how long to get to the community board transit meeting?",
+          "expect": {
+            "actions": [
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "in person or remotely"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "remote",
+          "expect": {
+            "actions": [
+              "pending",
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "unnecessary",
+              "online"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-compound-then-correction",
+      "tags": [
+        "multi-turn",
+        "multi-intent",
+        "correction"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "remember I take transit, and show community meetings Sunday",
+          "expect": {
+            "actions": [
+              "multi",
+              "preferences",
+              "search"
+            ],
+            "state_contains": {
+              "preferences": {
+                "transport_mode": "public transit"
+              },
+              "filters": {
+                "weekdays": [
+                  6
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "changed",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "queens instead",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Queens"
+                ],
+                "weekdays": [
+                  6
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-partial-provider-failure",
+      "tags": [
+        "multi-turn",
+        "partial-failure"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "what's the weather for that cleanup, and how long is the subway ride?",
+          "expect": {
+            "actions": [
+              "travel_weather",
+              "multi"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-dislike-is-single-feedback",
+      "tags": [
+        "multi-turn",
+        "feedback",
+        "no-repeat"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "I don't like that event",
+          "expect": {
+            "actions": [
+              "feedback"
+            ],
+            "state_contains": {
+              "feedback_count": 1
+            },
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "changed"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "ok",
+          "expect": {
+            "actions": [
+              "message",
+              "search",
+              "backend"
+            ],
+            "state_contains": {
+              "feedback_count": 1
+            },
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-smalltalk-does-not-cancel-pending",
+      "tags": [
+        "multi-turn",
+        "smalltalk",
+        "interruption"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "results_visible": true,
+        "session": {
+          "selected_occurrence_id": 101
+        }
+      },
+      "turns": [
+        {
+          "user": "how long to get there?",
+          "expect": {
+            "actions": [
+              "travel_weather"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "thanks, but first where is it?",
+          "expect": {
+            "actions": [
+              "pending",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "get_travel_time"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "Prospect Park"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-startover-after-results-stale-references",
+      "tags": [
+        "multi-turn",
+        "reset",
+        "stale-reference"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {},
+      "turns": [
+        {
+          "user": "park cleanups",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "start over",
+          "expect": {
+            "actions": [
+              "backend",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "add the first one",
+          "expect": {
+            "actions": [
+              "calendar",
+              "clarify",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "Search first",
+              "current results",
+              "no longer"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    },
+    {
+      "id": "mt-correction-then-cancel-clarification",
+      "tags": [
+        "multi-turn",
+        "cancellation",
+        "clarification"
+      ],
+      "heldout_paraphrase": false,
+      "initial_state": {
+        "session": {
+          "query": "park cleanups",
+          "filters": {}
+        }
+      },
+      "turns": [
+        {
+          "user": "same thing but closer",
+          "expect": {
+            "actions": [
+              "clarify",
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        },
+        {
+          "user": "never mind",
+          "expect": {
+            "actions": [
+              "pending",
+              "backend",
+              "message"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [
+              "No action",
+              "Cancelled"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "query_includes": [],
+            "filters_present": [],
+            "filters_absent": []
+          }
+        }
+      ]
+    }
+  ]
+}

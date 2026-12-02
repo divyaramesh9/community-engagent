@@ -15,6 +15,7 @@ from math import isfinite
 from pathlib import Path
 import re
 import sqlite3
+import time as time_module
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -26,12 +27,13 @@ _source_dir = Path(__file__).resolve().parent
 DB_PATH = (_source_dir.parent if _source_dir.name == "code" else _source_dir) / "data" / "events.sqlite"
 NY = ZoneInfo("America/New_York")
 STOP_WORDS = set("a an and about at by for i in is me of on or the to want with".split())
+BROWSE_ALL_QUERY = "civic and community events"
 
 
 class ProviderError(RuntimeError):
     """Safe error category. Never retain a request URL or response body."""
     def __init__(self, code):
-        self.code = code if code in {"missing_key", "rate_limit_or_quota", "access_denied"} else "service_failure"
+        self.code = code if code in {"missing_key", "rate_limit_or_quota", "access_denied", "timeout"} else "service_failure"
         super().__init__(self.code)
 
 
@@ -64,6 +66,104 @@ class SearchResult:
     provider_errors: list[dict] = field(default_factory=list)
     no_route_count: int = 0
     provider_skipped_counts: dict[str, int] = field(default_factory=dict)
+    provider_elapsed_ms: dict[str, float] = field(default_factory=dict)
+    publisher_verification_ms: float = 0.0
+
+
+# Curated civic-domain synonym groups. Each group's phrases canonicalize to a
+# single tokensafe key before lexical scoring, so a query for one wording
+# ("public hearing") still matches liststhat use another ("town hall").
+# The groups are deliberately tight: they merge wording variants of the same
+# kind of civic activity, not distinct activities. Canonicalization applies to
+# query and document text alike, so it only affects scoring, never eligibility.
+TOPIC_SYNONYM_GROUPS = {
+    "hearing": [
+        "public hearing", "public hearings", "political hearing",
+        "political hearings", "community hearing", "community hearings",
+        "town hall", "town halls", "townhall", "townhalls",
+        "hearing", "hearings",
+    ],
+    "cleanup": [
+        "clean up", "clean ups", "clean-up", "clean-ups",
+        "cleanup", "cleanups", "litter removal", "trash pickup",
+    ],
+    "volunteer": [
+        "volunteering", "volunteers", "volunteer shift", "volunteer shifts",
+        "volunteer opportunity", "volunteer opportunities", "volunteer",
+    ],
+    "protest": [
+        "demonstration", "demonstrations", "rally", "rallies",
+        "march", "marches", "protest", "protests",
+    ],
+    "foodassist": [
+        "food pantry", "food pantries", "food bank", "food banks",
+        "soup kitchen", "soup kitchens", "food distribution",
+        "meal distribution", "free food", "free meals", "food assistance",
+        "mutual aid",
+    ],
+    "workshop": [
+        "workshops", "workshop", "trainings", "training session",
+        "training sessions", "training",
+    ],
+    "voterreg": [
+        "voter registration", "register to vote", "voter drive",
+        "voter drives", "registration drive", "registration drives",
+    ],
+    "communitygarden": [
+        "community garden", "community gardens", "gardening",
+    ],
+    "seniors": [
+        "older adults", "senior citizens", "seniors", "elderly",
+    ],
+    "housing": [
+        "tenant rights", "tenants rights", "tenant organizing",
+        "rent stabilization", "housing",
+    ],
+    "meeting": [
+        "community board meeting", "community board meetings",
+        "board meeting", "board meetings", "meetings", "meeting",
+    ],
+    "politics": [
+        "political", "politics", "civic engagement", "government",
+        "city council", "election", "elections", "campaign", "campaigning",
+    ],
+}
+
+
+def _synonym_regex():
+    pairs = []
+    for canonical, variants in TOPIC_SYNONYM_GROUPS.items():
+        for variant in variants:
+            pairs.append((variant, canonical))
+    # Longest phrases first so multiword variants win over their substrings.
+    pairs.sort(key=lambda pair: -len(pair[0]))
+    pattern = "|".join(re.escape(variant) for variant, _canonical in pairs)
+    lookup = dict(pairs)
+    return re.compile(rf"\b(?:{pattern})\b"), lookup
+
+
+_SYNONYM_PATTERN, _SYNONYM_LOOKUP = _synonym_regex()
+
+
+def canonicalize_topic_text(value):
+    """Replace synonym phrases with canonical tokens for lexical scoring."""
+    text = " ".join(words(value))
+    if not text:
+        return text
+
+    def replace(match):
+        return _SYNONYM_LOOKUP[match.group(0)]
+
+    previous = None
+    while previous != text:
+        previous = text
+        text = _SYNONYM_PATTERN.sub(replace, text)
+    return text
+
+
+def topic_words(value):
+    """Tokenize text for topical scoring with synonym canonicalization."""
+    return re.findall(r"[^\W_]+", canonicalize_topic_text(value))
 
 
 def words(value):
@@ -219,9 +319,117 @@ def static_fields_match(event, filters, unknown):
 
 
 def rank_score(terms, event):
-    title = set(words(event["title"]))
-    description = set(words(event["description"]))
+    title = set(topic_words(event["title"]))
+    description = set(topic_words(event["description"]))
     return sum(2 * (term in title) + (term in description) for term in terms)
+
+
+class LexicalRanker:
+    """Offline fallback ranker used when the ONNX models are absent."""
+
+    def __call__(self, query, events, limit):
+        return self.rank_candidates(query, events, min(limit, 8))
+
+    def rank_candidates(self, query, events, limit):
+        if not events or not limit:
+            return []
+        if not query.strip():
+            return [dict(event, score=0.0) for event in events[:limit]]
+        terms = set(topic_words(query)) - STOP_WORDS
+        scored = [dict(event, score=float(rank_score(terms, event)))
+                  for event in events]
+        return [event for event in sorted(scored, key=lambda item: -item["score"])
+                if event["score"] > 0][:limit]
+
+
+def split_topic_list(query, *, maximum=4):
+    """Split a multi-topic query into separate topic phrases, or [].
+
+    Comma- and "or"-separated topic lists are OR conditions: "events related
+    to food, housing, politics" means events about ANY of those topics, not
+    all of them at once. "and" is never split — it too often appears inside
+    a single topic phrase ("macaroni and cheese", "parks and recreation"),
+    and a blended single-topic interpretation is the safer semantic. Returns
+    [] when the query is not a recognizable topic list, so callers keep the
+    ordinary single-query path.
+    """
+    text = " ".join(words(query))
+    if not text or len(text) > 200:
+        return []
+    pieces = []
+    for comma_part in re.split(r"\s*,\s*", query.strip()):
+        comma_part = comma_part.strip()
+        if not comma_part:
+            return []
+        or_parts = re.split(r"\s+(?:or|and/or)\s+", comma_part, flags=re.I)
+        pieces.extend(part.strip() for part in or_parts)
+    if len(pieces) < 2 or len(pieces) > maximum:
+        return []
+    topics = []
+    for piece in pieces:
+        # Drop framing the user or interpreter may put around the first topic,
+        # so each piece is just its topical phrase.
+        piece = re.sub(
+            r"^(?:events?|opportunities|activities)?\s*"
+            r"(?:related to|relating to|about|on|for|involving)\s+",
+            "", piece.strip(), flags=re.I).strip() or piece.strip()
+        normalized = " ".join(words(piece))
+        # Each piece must carry topical content, not only stop words.
+        if not normalized or not (set(normalized.split()) - STOP_WORDS):
+            return []
+        topics.append(piece)
+    return topics if len(topics) == len(set(" ".join(words(t)) for t in topics)) else []
+
+
+def merge_topic_rankings(per_topic, limit):
+    """Reciprocal-rank-fuse one ranked list per topic into OR-union order.
+
+    Each topic's ranking already excludes irrelevant events (zero lexical
+    score or below the neural relevance floor), so the union of the per-topic
+    lists is exactly the OR semantics. Events relevant to several topics fuse
+    higher, but every topic contributes its strongest matches near the top.
+    """
+    fused = {}
+    best_rank = {}
+    for ranking in per_topic:
+        for position, event in enumerate(ranking):
+            key = event["event_id"]
+            fused.setdefault(key, [0.0, event])
+            fused[key][0] += 1.0 / (60 + position + 1)
+            best_rank[key] = min(best_rank.get(key, position), position)
+    ordered = sorted(fused.items(),
+                     key=lambda pair: (-pair[1][0], best_rank[pair[0]], pair[0]))
+    return [event for _key, (_score, event) in ordered[:limit]]
+
+
+def _validate_search_inputs(filters, limit):
+    """Validate semantic constraints before any database or provider work."""
+    if filters.attendance_mode not in {None, "online", "in_person", "hybrid"}:
+        raise ValueError("attendance_mode must be online, in_person, or hybrid")
+    if filters.setting not in {None, "indoor", "outdoor"}:
+        raise ValueError("setting must be indoor or outdoor")
+    if type(filters.include_unknown_setting) is not bool:
+        raise ValueError("include_unknown_setting must be a boolean")
+    if filters.include_unknown_setting and filters.setting is None:
+        raise ValueError("include_unknown_setting requires a setting")
+    if any(type(day) is not int or not 0 <= day <= 6 for day in filters.weekdays):
+        raise ValueError("weekdays must use integers from 0 to 6")
+    maximum = filters.max_travel_minutes
+    if maximum is not None and (
+        type(maximum) not in (int, float) or not isfinite(maximum) or maximum < 0
+    ):
+        raise ValueError("max_travel_minutes must be finite and nonnegative")
+    max_precipitation = filters.max_precipitation_probability
+    if max_precipitation is not None and (
+        type(max_precipitation) not in (int, float) or not 0 <= max_precipitation <= 100
+    ):
+        raise ValueError("max_precipitation_probability must be a percentage from 0 to 100")
+    if filters.start_time_from and filters.start_time_to and filters.start_time_from > filters.start_time_to:
+        raise ValueError("start_time_from must be on or before start_time_to")
+    if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
+        raise ValueError("date_from must be on or before date_to")
+    if type(limit) is not int or limit < 0:
+        raise ValueError("limit must be a nonnegative integer")
 
 
 def search_events(
@@ -252,32 +460,9 @@ def search_events(
     Hybrid results include occurrences and occurrence_count. Use the count to
     display "N matching times" when a recommendation offers multiple slots.
     """
-    if filters.attendance_mode not in {None, "online", "in_person", "hybrid"}:
-        raise ValueError("attendance_mode must be online, in_person, or hybrid")
-    if filters.setting not in {None, "indoor", "outdoor"}:
-        raise ValueError("setting must be indoor or outdoor")
-    if type(filters.include_unknown_setting) is not bool:
-        raise ValueError("include_unknown_setting must be a boolean")
-    if filters.include_unknown_setting and filters.setting is None:
-        raise ValueError("include_unknown_setting requires a setting")
-    if any(type(day) is not int or not 0 <= day <= 6 for day in filters.weekdays):
-        raise ValueError("weekdays must use integers from 0 to 6")
+    _validate_search_inputs(filters, limit)
     maximum = filters.max_travel_minutes
-    if maximum is not None and (
-        type(maximum) not in (int, float) or not isfinite(maximum) or maximum < 0
-    ):
-        raise ValueError("max_travel_minutes must be finite and nonnegative")
     max_precipitation = filters.max_precipitation_probability
-    if max_precipitation is not None and (
-        type(max_precipitation) not in (int, float) or not 0 <= max_precipitation <= 100
-    ):
-        raise ValueError("max_precipitation_probability must be a percentage from 0 to 100")
-    if filters.start_time_from and filters.start_time_to and filters.start_time_from > filters.start_time_to:
-        raise ValueError("start_time_from must be on or before start_time_to")
-    if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
-        raise ValueError("date_from must be on or before date_to")
-    if type(limit) is not int or limit < 0:
-        raise ValueError("limit must be a nonnegative integer")
 
     now = datetime.now(NY)
     today = today or now.date()
@@ -289,6 +474,8 @@ def search_events(
     no_routes = 0
     blocked = set()
     skipped = Counter()
+    provider_elapsed = Counter()
+    publisher_verification_ms = 0.0
 
     def provider_check(operation, callback, event):
         if callback is None:
@@ -296,15 +483,18 @@ def search_events(
         if "all" in blocked or operation in blocked:
             skipped[operation] += 1
             return None
+        started = time_module.monotonic()
         try:
             return callback(event)
         except ProviderError as error:
             failures[operation, error.code] += 1
             if error.code == "missing_key":
                 blocked.add("all")
-            elif error.code in {"access_denied", "rate_limit_or_quota"}:
+            elif error.code in {"access_denied", "rate_limit_or_quota", "timeout"}:
                 blocked.add(operation)
             return None
+        finally:
+            provider_elapsed[operation] += (time_module.monotonic() - started) * 1000
     candidates = []
     unknown_setting = []
     busy_intervals = []
@@ -400,15 +590,25 @@ def search_events(
             pool = sorted(pool, key=lambda event: (
                 event["start_date"], event["start_time"] or "99:99", event["event_id"]
             ))
-            if ranker is not None:
-                rank_candidates = getattr(ranker, "rank_candidates", ranker)
-                return rank_candidates(query, pool, len(pool))
-            terms = set(words(query)) - STOP_WORDS
-            scored = [dict(event, score=rank_score(terms, event)) for event in pool]
-            return sorted(
-                (event for event in scored if not query.strip() or event["score"] > 0),
-                key=lambda event: -event["score"],
-            )
+            def rank_one(text):
+                if ranker is not None:
+                    rank_candidates = getattr(ranker, "rank_candidates", ranker)
+                    return rank_candidates(text, pool, len(pool))
+                terms = set(topic_words(text)) - STOP_WORDS
+                scored = [dict(event, score=rank_score(terms, event)) for event in pool]
+                return sorted(
+                    (event for event in scored if not text.strip() or event["score"] > 0),
+                    key=lambda event: -event["score"],
+                )
+
+            topics = split_topic_list(query)
+            if len(topics) > 1:
+                # A comma/"or" topic list is an OR condition: rank each topic
+                # on its own so one topic's embedding or terms cannot dilute
+                # the others, then fuse the per-topic rankings into a union.
+                return merge_topic_rankings(
+                    [rank_one(topic) for topic in topics], len(pool))
+            return rank_one(query)
 
         ranked = rank_locally(candidates)
         if unknown_setting and limit:
@@ -424,7 +624,7 @@ def search_events(
                 unknown["setting"] = count
 
         def check_shift(event):
-            nonlocal no_routes
+            nonlocal no_routes, publisher_verification_ms
             event = dict(event)
             if verify_source is not None:
                 refs = db.execute(
@@ -432,7 +632,9 @@ def search_events(
                     "FROM event_sources WHERE event_id = ?", (event["event_id"],)
                 ).fetchall()
                 published = dict(event, **published_locations.get(event["event_id"], {}))
+                verify_started = time_module.monotonic()
                 event["source_urls"] = verify_source(published, refs)
+                publisher_verification_ms += (time_module.monotonic() - verify_started) * 1000
                 if not event["source_urls"]:
                     unknown["source_status"] += 1
                     return None
@@ -451,14 +653,18 @@ def search_events(
                 if probability > max_precipitation:
                     return None
                 event["precipitation_probability"] = probability
-            if maximum is not None:
-                if minutes is None and travel_time is not None:
-                    try:
-                        minutes = provider_check("travel", travel_time, event)
-                    except NoRoute:
+            if minutes is None and travel_time is not None:
+                try:
+                    minutes = provider_check("travel", travel_time, event)
+                except NoRoute:
+                    if maximum is not None:
                         no_routes += 1
                         return None
-                if minutes is None or not isfinite(minutes) or minutes < 0:
+                    minutes = None
+                if minutes is not None and (not isfinite(minutes) or minutes < 0):
+                    minutes = None
+            if maximum is not None:
+                if minutes is None:
                     unknown["travel_time"] += 1
                     return None
                 if minutes > maximum:
@@ -517,7 +723,9 @@ def search_events(
                         option, score=adjusted(event, shift["event_id"]), setting=shift["setting"], source_urls=shift["source_urls"],
                         travel_minutes=shift["travel_minutes"],
                         display_location=shift["display_location"],
-                        venue_name=shift.get("venue_name"), location_text=shift.get("location_text"),
+                        venue_name=shift.get("venue_name"), street_address=shift.get("street_address"),
+                        location_text=shift.get("location_text"), borough=shift.get("borough"),
+                        attendance_mode=shift.get("attendance_mode"),
                         resolved_attendance_mode=shift["resolved_attendance_mode"],
                         **({"precipitation_probability": shift["precipitation_probability"]}
                            if "precipitation_probability" in shift else {}),
@@ -532,4 +740,8 @@ def search_events(
 
     diagnostics = [dict(provider="google", operation=op, code=code, affected_shifts=n)
                    for (op, code), n in sorted(failures.items())]
-    return SearchResult(results, dict(unknown), len(candidates), diagnostics, no_routes, dict(skipped))
+    return SearchResult(
+        results, dict(unknown), len(candidates), diagnostics, no_routes, dict(skipped),
+        {key: round(value, 1) for key, value in sorted(provider_elapsed.items())},
+        round(publisher_verification_ms, 1),
+    )

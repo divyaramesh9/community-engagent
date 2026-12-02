@@ -1,4 +1,9 @@
-"""Focused offline checks. Run python -m unittest discover -s code from the repo root."""
+"""Focused offline checks. Run python -m unittest discover -s tests from the repo root."""
+
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
+
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
@@ -15,7 +20,7 @@ import event_metadata
 from gemini_client import EXTRACTION_FIELDS
 import scrape_events as scrape
 import tools
-from event_retrieval import search_events
+from event_retrieval import BROWSE_ALL_QUERY, search_events
 from user_db import UserStore
 
 
@@ -39,6 +44,36 @@ class Regression(unittest.TestCase):
 
     def size(self):
         return self.db.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+
+    def test_browse_all_query_uses_unranked_catalog_browse(self):
+        self.add()
+        seen = []
+
+        def ranker(query, rows, limit):
+            seen.append(query)
+            return [dict(row, score=0.0) for row in rows[:limit]]
+
+        self.tool.ranker = ranker
+        result = self.tool.search_events(BROWSE_ALL_QUERY)
+        self.assertEqual(seen, [""])
+        self.assertEqual(len(result["events"]), 1)
+
+    def test_empty_query_browse_groups_recurring_shifts(self):
+        from hybrid_event_ranker import HybridRanker
+        ranker = object.__new__(HybridRanker)  # empty-query browse never touches the ONNX models
+
+        def row(event_id, start):
+            return {"event_id": event_id, "title": "Pantry packing",
+                    "organizer": "Mutual aid group", "venue_name": "Community center",
+                    "street_address": None, "location_text": None, "borough": "Bronx",
+                    "start_date": self.day, "start_time": start,
+                    "end_date": self.day, "end_time": None,
+                    "timezone": "America/New_York", "registration_url": None}
+
+        result = ranker.rank_candidates("", [row(1, "10:00"), row(2, "14:00")], 8)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(result[0]["occurrence_count"], 2)
+        self.assertEqual([shift["event_id"] for shift in result[0]["occurrences"]], [1, 2])
 
     def test_source_metadata_rules(self):
         fixtures = [
@@ -259,6 +294,110 @@ class Regression(unittest.TestCase):
             refs = [("NYC Council", url, url)]
             self.assertEqual(scrape.live_source_verifier()(updated, refs), [url])
 
+    def test_council_location_stops_at_line_break_annotations(self):
+        from lxml import html
+        document = html.fromstring("""
+            <table><tr>
+            <td><a id="hypMeetingDetail1" href="/MeetingDetail.aspx?ID=1">Committee on Finance</a></td>
+            <td>12/3/2026</td><td></td><td>11:00 AM</td>
+            <td><font>250 Broadway - 8th Floor - Hearing Room 1<br><em>VOTE*</em></font></td>
+            <td>Multiple meeting items</td>
+            </tr></table>
+        """)
+        with patch.object(scrape, "fetch", return_value=document):
+            rows = list(scrape.council("https://legistar.council.nyc.gov/Calendar.aspx",
+                                       "NYC Council", None))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["location_text"], "250 Broadway - 8th Floor - Hearing Room 1")
+        self.assertEqual(rows[0]["venue_name"], "250 Broadway - 8th Floor - Hearing Room 1")
+
+    def test_new_york_cares_json_search_preserves_venue(self):
+        item = {
+            "Id": "abc123",
+            "Public_Session_Name__c": "Beautify Soundview Park",
+            "Session_Start_Date__c": self.day,
+            "Session_Start_Time__c": "10:00:00.000Z",
+            "Session_End_Date__c": self.day,
+            "Session_End_Time__c": "13:00:00.000Z",
+            "Status__c": "Published",
+            "Borough__c": "The Bronx",
+            "Location_Name__tl": "Soundview Park",
+            "CommunityPartnerName__tl": "The Bronx is Blooming",
+            "Description__c": "Help clean\nup the park.",
+        }
+
+        def payload(url, timeout=35):
+            page = int(url.rsplit("/", 1)[-1])
+            return [{"success": True, "data": [item] if page == 1 else []}]
+
+        with patch.object(scrape, "fetch_json", side_effect=payload):
+            rows = list(scrape.cares(
+                "https://www.newyorkcares.org/api/search/1?html=true&variant=full",
+                "New York Cares", None,
+            ))
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["source_url"], "https://www.newyorkcares.org/project/abc123")
+        self.assertEqual(row["venue_name"], "Soundview Park")
+        self.assertEqual(row["location_text"], "The Bronx")
+        self.assertEqual(row["organizer"], "The Bronx is Blooming")
+        self.assertEqual(row["description"], "Help clean up the park.")
+        self.assertEqual((row["start_time"], row["end_time"]), ("10:00", "13:00"))
+        scrape.save(self.db, "New York Cares", rows)
+        stored = self.db.execute("SELECT venue_name, location_text FROM events").fetchone()
+        self.assertEqual(tuple(stored), ("Soundview Park", "The Bronx"))
+
+    def test_hope_detail_fields_extracts_published_street_address(self):
+        from lxml import html
+        document = html.fromstring("""
+            <div class="field--name-field-address"><p class="address" translate="no">
+            <span class="address-line1">335 West 51st Street</span><br>
+            <span class="locality">New York</span>,
+            <span class="administrative-area">NY</span>
+            <span class="postal-code">10019</span>
+            </p></div>
+        """)
+        with patch.object(scrape, "fetch", return_value=document) as fetch:
+            self.assertEqual(scrape.hope_detail_fields("https://volunteer.hfny.org/example"),
+                             {"street_address": "335 West 51st Street"})
+        self.assertEqual(fetch.call_args.kwargs["timeout"], 10)
+
+    def test_new_york_cares_live_verification_uses_targeted_session_payload(self):
+        from lxml import html
+        project_url = "https://www.newyorkcares.org/project/abc123"
+        payload = [{
+            "Public_Session_Name__c": "Beautify Soundview Park",
+            "Community_Partner_Name__c": "The Bronx is Blooming",
+            "Status__c": "Published",
+            "Session_Start_Date__c": self.day,
+            "Session_Start_Time__c": "10:00:00.000Z",
+            "Session_End_Date__c": self.day,
+            "Session_End_Time__c": "13:00:00.000Z",
+            "Borough__c": "The Bronx",
+            "Location_Name__tl": "Soundview Park",
+        }]
+        document = html.fromstring(
+            '<script type="application/json" id="session-tl-data">'
+            + json.dumps(payload) + "</script>"
+        )
+
+        def forbidden_full_feed(*_args):
+            raise AssertionError("full New York Cares feed should not be loaded")
+
+        sources = [
+            ("New York Cares", "https://www.newyorkcares.org/api/search/1?html=true&variant=full",
+             forbidden_full_feed, None)
+        ]
+        event = dict(title="Beautify Soundview Park", start_date=self.day,
+                     start_time="10:00", end_time="13:00", end_date=self.day,
+                     location_text="The Bronx", venue_name=None, street_address=None)
+        refs = [("New York Cares", project_url, project_url)]
+        with patch.object(scrape, "SOURCES", sources), \
+             patch.object(scrape, "fetch", return_value=document) as fetch:
+            self.assertEqual(scrape.live_source_verifier()(event, refs), [project_url])
+        self.assertIn("/api/session/retrieve/abc123", fetch.call_args.args[0])
+        self.assertEqual(fetch.call_args.kwargs["timeout"], 10)
+
     def test_route_requires_a_specific_physical_place(self):
         for place in ("The Bronx", "Queens, NY, 11421 United States (map)",
                       "Not available yet", "Online", "Harlem", "https://example.com",
@@ -308,6 +447,140 @@ class Regression(unittest.TestCase):
         self.assertEqual(len(online["events"]), 1)
         self.assertGreaterEqual(self.tool.search_events("", filters=dict(boroughs=["Brooklyn"]))["unverified_counts"]["borough"], 1)
 
+    def test_event_cards_include_weather_details(self):
+        self.add()
+        calls = []
+
+        def forecast(location, date_time):
+            calls.append((location, date_time))
+            return dict(status="ok", provider="Google Maps Weather", location=location,
+                        date_time=date_time, resolved_location=location,
+                        forecast_start="2026-01-01T15:00:00Z", forecast_end="2026-01-01T16:00:00Z",
+                        conditions="Cloudy", temperature={"degrees": 48.2, "unit": "FAHRENHEIT"},
+                        feels_like_temperature={"degrees": 44.0, "unit": "FAHRENHEIT"},
+                        precipitation={"probability": {"percent": 20}},
+                        wind={"speed": {"value": 8, "unit": "MILES_PER_HOUR"}},
+                        relative_humidity=61)
+
+        self.tool.weather_forecast = forecast
+        self.tool.include_event_weather = True
+        result = self.tool.search_events("")
+        weather = result["events"][0]["weather"]
+        self.assertEqual(weather["status"], "ok")
+        self.assertEqual(weather["conditions"], "Cloudy")
+        self.assertEqual(weather["temperature"]["degrees"], 48.2)
+        self.assertEqual(weather["precipitation"]["probability"]["percent"], 20)
+        self.assertEqual(weather["relative_humidity"], 61)
+        self.assertEqual(len(calls), 1)
+
+        from response_formatting import event_card
+        card = event_card(result["events"][0])
+        self.assertEqual(card["weather"], weather)
+
+    def test_grouped_occurrence_weather_is_occurrence_specific_and_cached(self):
+        self.add()
+        self.add()
+        self.db.execute("UPDATE events SET start_time='14:00' WHERE event_id=2")
+        self.db.commit()
+        calls = []
+
+        def forecast(location, date_time):
+            calls.append((location, date_time))
+            return dict(status="ok", location=location, date_time=date_time,
+                        precipitation={"probability": {"percent": 20}})
+
+        def ranker(query, rows, limit):
+            first = dict(rows[0], score=1)
+            first["occurrences"] = [
+                {key: row.get(key) for key in (
+                    "event_id", "start_date", "start_time", "end_date", "end_time",
+                    "timezone", "registration_url")}
+                for row in rows
+            ]
+            return [first]
+
+        self.tool.ranker = ranker
+        self.tool.weather_forecast = forecast
+        self.tool.include_event_weather = True
+        event = self.tool.search_events("")["events"][0]
+        times = [option["weather"]["date_time"] for option in event["occurrences"]]
+        self.assertEqual(len(set(times)), 2)
+        self.assertEqual(event["weather"]["date_time"], times[0])
+        self.assertEqual(event["occurrences"][0]["borough"], "Brooklyn")
+        from response_formatting import event_card
+        self.assertEqual(event_card(event)["occurrences"][0]["borough"], "Brooklyn")
+        self.assertEqual(len(calls), 2)
+
+    def test_event_card_weather_failures_do_not_break_search(self):
+        self.add()
+
+        def failed(location, date_time):
+            raise tools.ProviderError("access_denied")
+
+        self.tool.weather_forecast = failed
+        self.tool.include_event_weather = True
+        result = self.tool.search_events("")
+        self.assertEqual(len(result["events"]), 1)
+        weather = result["events"][0]["weather"]
+        self.assertEqual(weather["status"], "provider_error")
+        self.assertEqual(weather["error_code"], "access_denied")
+        self.assertEqual(weather["location"], "Prospect Park, Brooklyn, New York City")
+        self.assertIn("date_time", weather)
+        self.assertEqual(result["provider_errors"], [])
+
+        self.db.execute("UPDATE events SET attendance_mode='online'")
+        self.db.commit()
+        result = self.tool.search_events("")
+        self.assertEqual(result["events"][0]["weather"]["status"], "not_applicable_online")
+
+    def test_event_card_weather_marks_outside_window_without_provider_call(self):
+        self.add()
+        later = (datetime.now(scrape.NY) + timedelta(days=30)).date().isoformat()
+        self.db.execute("UPDATE events SET start_date=?, end_date=?", (later, later))
+        self.db.commit()
+        calls = []
+
+        def forecast(location, date_time):
+            calls.append((location, date_time))
+            return dict(status="ok")
+
+        self.tool.weather_forecast = forecast
+        self.tool.include_event_weather = True
+        weather = self.tool.search_events("")["events"][0]["weather"]
+        self.assertEqual(weather["status"], "outside_forecast_window")
+        self.assertEqual(calls, [])
+
+    def test_event_card_weather_enrichment_has_bounded_wait(self):
+        import time
+
+        def slow_forecast(location, date_time):
+            time.sleep(0.2)
+            return dict(status="ok", location=location, date_time=date_time)
+
+        provider = tools.EventWeatherProvider(slow_forecast)
+        event = {"venue_name": "Civic Center", "borough": "Brooklyn",
+                 "start_date": self.day, "start_time": "10:00",
+                 "timezone": "America/New_York", "attendance_mode": "in_person"}
+        tools.attach_event_weather([event], provider, max_workers=1, timeout=0.01)
+        self.assertEqual(event["weather"]["status"], "timeout")
+
+    def test_weather_filter_shares_forecast_with_card_enrichment(self):
+        self.add()
+        calls = []
+
+        def forecast(location, date_time):
+            calls.append((location, date_time))
+            return dict(status="ok", location=location, date_time=date_time,
+                        precipitation={"probability": {"percent": 40}})
+
+        self.tool.weather_forecast = forecast
+        self.tool.include_event_weather = True
+        result = self.tool.search_events("", filters={"max_precipitation_probability": 40})
+        self.assertEqual(len(result["events"]), 1)
+        self.assertEqual(result["events"][0]["precipitation_probability"], 40)
+        self.assertEqual(result["events"][0]["weather"]["status"], "ok")
+        self.assertEqual(len(calls), 1)
+
     def test_travel_diagnostics_and_partial_results(self):
         self.add()
         args = dict(filters=dict(max_travel_minutes=30), origin="A", method="walk")
@@ -328,6 +601,36 @@ class Regression(unittest.TestCase):
         with patch("tools.maps_key", return_value="dummy"), patch("tools.request_json", return_value={"routes": []}):
             result = self.tool.search_events("", **args)
         self.assertEqual((result["events"], result["provider_errors"], result["no_route_count"]), ([], [], 2))
+
+    def test_travel_minutes_displayed_without_a_cap(self):
+        self.add()
+        with patch.object(tools, "get_travel_time", return_value={"duration_minutes": 22}) as route:
+            result = self.tool.search_events("", origin="Bryant Park", method="public transit")
+        self.assertEqual([e["travel_minutes"] for e in result["events"]], [22])
+        # Transit anchors on the event start as the arrival target.
+        _, kwargs = route.call_args
+        self.assertIsNone(kwargs.get("departure_time"))
+        self.assertTrue(kwargs["arrival_time"].startswith(f"{self.day}T10:00"))
+
+        with patch.object(tools, "get_travel_time", return_value={"duration_minutes": 22}) as route:
+            self.tool.search_events("", origin="Bryant Park", method="car")
+        _, kwargs = route.call_args
+        self.assertIsNone(kwargs.get("arrival_time"))
+        self.assertTrue(kwargs["departure_time"].startswith(f"{self.day}T10:00"))
+
+        with patch.object(tools, "get_travel_time", return_value={"duration_minutes": 22}) as route:
+            self.tool.search_events("", origin="Bryant Park", method="walk")
+        _, kwargs = route.call_args
+        self.assertIsNone(kwargs.get("arrival_time"))
+        self.assertIsNone(kwargs.get("departure_time"))
+
+    def test_no_route_without_a_cap_keeps_the_event(self):
+        self.add()
+        with patch.object(tools, "get_travel_time", return_value={"status": "no_route", "duration_minutes": None}):
+            result = self.tool.search_events("", origin="Bryant Park", method="public transit")
+        self.assertEqual(len(result["events"]), 1)
+        self.assertIsNone(result["events"][0]["travel_minutes"])
+        self.assertEqual(result.get("no_route_count", 0), 0)
 
     def test_broader_metadata(self):
         fixtures = [

@@ -52,17 +52,17 @@ The model downloader installs the ONNX weights and tokenizers for all-MiniLM-L6-
 From the project root, run the focused unit checks and the integration check:
 
 ```bash
-python -m unittest discover -s code
-python code/check_integration.py
+python -m unittest discover -s tests
+python tests/check_integration.py
 ```
 
-`code/test_unit_checks.py` covers individual behaviors such as calendar approval, Gemini cache invalidation, quota handling, and search filters. `code/check_integration.py` exercises the workflow across ingestion, search, and calendar approval using temporary databases and simulated publishers and Google responses. Both commands above run offline.
+`tests/test_unit_checks.py` covers individual behaviors such as calendar approval, Gemini cache invalidation, quota handling, and search filters. `tests/check_integration.py` exercises the workflow across ingestion, search, and calendar approval using temporary databases and simulated publishers and Google responses. Both commands above run offline.
 
 The integration script also has two optional modes. `--models` loads the real ranker against the local event catalog with simulated publisher verification. Run it after downloading models and preparing a catalog with upcoming events. `--live` makes one Google transit request and one weather request using the key configured below.
 
 ```bash
-python code/check_integration.py --models models/encoder models/reranker
-python code/check_integration.py --live
+python tests/check_integration.py --models models/encoder models/reranker
+python tests/check_integration.py --live
 ```
 
 ### Google Maps setup for live tool calls
@@ -190,7 +190,7 @@ If the user says “in person only” or “online only,” apply the strict fil
 
 ### Event metadata collection and Gemini enrichment
 
-The daily scraper collects publisher schedule entries from 11 public sources. It parses publisher-specific cards, tables, structured event markup, and detail pages where the source parser supports them. The scraper normalizes dates, stores supplied places and retains explicit registration links when a parser finds them, and uses rules to fill some gaps in borough, attendance mode, and indoor/outdoor setting. New York Cares listing cards commonly supply a partner and borough while leaving the exact venue blank. The organizer field also serves ranking and recurring-shift grouping. Treat an organizer as a venue only when listing evidence ties the specific shift to that facility.
+The daily scraper collects publisher schedule entries from 11 public sources. It parses publisher-specific cards, tables, structured event markup, JSON endpoints, and detail pages where the source parser supports them. The scraper normalizes dates, stores supplied places and retains explicit registration links when a parser finds them, and uses rules to fill some gaps in borough, attendance mode, and indoor/outdoor setting. New York Cares search JSON supplies exact venue names when published, and Hope for New York detail pages often supply street addresses. The organizer field also serves ranking and recurring-shift grouping. Treat an organizer as a venue only when listing evidence ties the specific shift to that facility.
 
 The separate `code/gemini_label_pilot.py` reads `data/events.sqlite` in read-only mode. It can fetch text from the sampled events' public detail pages across all supported sources, including the partner portion when available. Only public listing fields and fetched detail text enter Gemini. The pilot writes event IDs, publisher links, and old and proposed values to a review CSV. The scraper runs the same extraction after importing publisher data when a Gemini key is present. It stores validated proposals in `event_enrichment` and preserves publisher fields in `events`. Search uses current cached proposals before matching filters and original source fields for live publisher verification. The scraper and search import through `code/gemini_client.py` and `code/event_metadata.py`. To share the project without the pilot, delete `code/gemini_label_pilot.py` and any pilot CSVs. Keep the shared modules.
 

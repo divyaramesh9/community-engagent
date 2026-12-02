@@ -14,6 +14,10 @@ CREATE TABLE IF NOT EXISTS calendar_proposals (
     preview_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, mutation TEXT NOT NULL,
     expires REAL NOT NULL, token_hash TEXT
 );
+CREATE TABLE IF NOT EXISTS calendar_history (
+    id INTEGER PRIMARY KEY, user_id TEXT NOT NULL, mutation TEXT NOT NULL,
+    committed_at REAL NOT NULL
+);
 """
 
 
@@ -45,7 +49,12 @@ def _proposal(db, user, action, entry_id, changes):
         for key in ("title", "location"):
             if action == "edit" and key not in changes:
                 continue
+            if key == "location" and after[key] is None:
+                continue  # manual busy periods and unlocated listings stay unlocated
             if not isinstance(after[key], str) or not after[key].strip():
+                if key == "location":
+                    after[key] = None
+                    continue
                 raise ValueError(f"{key} is required")
             after[key] = after[key].strip()
         eid = after["event_id"]
@@ -79,6 +88,14 @@ def read_preview(store, preview_id):
     if not row:
         raise PermissionError("Invalid or expired preview")
     return json.loads(row[0])
+
+
+def cancel_preview(store, preview_id):
+    """Invalidate a pending preview without changing the calendar."""
+    with store._connect() as db:
+        return db.execute(
+            "DELETE FROM calendar_proposals WHERE preview_id=? AND user_id=?",
+            (preview_id, store._profile_id)).rowcount
 
 
 def confirm_preview(store, preview_id):
@@ -127,4 +144,23 @@ def apply(store, token, action, entry_id=None, **changes):
         else:
             db.execute("DELETE FROM calendar_entries WHERE user_id=? AND entry_id=?", (user, entry_id))
         db.execute("DELETE FROM calendar_proposals WHERE preview_id=?", (row[0],))
+        # The committed mutation is recorded with its final entry ID so a
+        # later conversational undo can construct the exact inverse change.
+        # Undo commits are recorded too, so repeated undos walk the stack.
+        record = dict(mutation, entry_id=entry_id)
+        db.execute("INSERT INTO calendar_history(user_id, mutation, committed_at) "
+                   "VALUES (?, ?, ?)", (user, json.dumps(record, sort_keys=True), time.time()))
     return {"status": {"add": "added", "edit": "edited", "remove": "removed"}[action], "entry_id": entry_id}
+
+
+def last_committed_change(store):
+    """The most recent committed calendar mutation, or None when there is none."""
+    with store._connect() as db:
+        row = db.execute("SELECT mutation FROM calendar_history WHERE user_id=? "
+                         "ORDER BY id DESC LIMIT 1", (store._profile_id,)).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row[0])
+    except ValueError:
+        return None

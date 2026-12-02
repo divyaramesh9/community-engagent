@@ -1,0 +1,21 @@
+# Example only: do not install automatically.
+#
+# Refresh the shared NYC event catalog once daily at 6:00 AM America/New_York.
+# cron uses the host's local timezone unless CRON_TZ is supported by the cron
+# implementation. On hosts that support CRON_TZ this schedules the intended
+# wall-clock time across daylight-saving changes. On hosts that do not, set the
+# host or cron daemon timezone to America/New_York; a fixed UTC cron time will
+# be one hour off for part of the year.
+#
+# Replace /absolute/path/to/community-engagent with the repository's absolute
+# path. The application and refresh job must use the same data/events.sqlite
+# path. Use an explicit Gemini request cap (0 disables enrichment; a positive
+# integer bounds live Gemini calls) instead of unbounded paid enrichment.
+
+SHELL=/bin/sh
+CRON_TZ=America/New_York
+# Do not write real API keys into this file. The documented cap below disables
+# new Gemini enrichment. If enrichment is intentionally enabled later, provide
+# GEMINI_API_KEY through a secret mechanism outside the repository.
+
+0 6 * * * cd /absolute/path/to/community-engagent && /absolute/path/to/community-engagent/.venv/bin/python /absolute/path/to/community-engagent/code/scrape_events.py --db /absolute/path/to/community-engagent/data/events.sqlite --gemini-max-requests 0 >> /absolute/path/to/community-engagent/data/refresh.log 2>&1

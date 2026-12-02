@@ -239,18 +239,6 @@ class UserStore:
                 (self._profile_id, end, start, exclude_entry_id),
             )]
 
-    def has_calendar_conflict(self, starts_at, ends_at):
-        """Check overlap with a saved busy interval. Back-to-back events are allowed."""
-        start, end = _calendar_interval(starts_at, ends_at)
-        with self._connect() as db:
-            return db.execute(
-                """
-                SELECT 1 FROM calendar_entries
-                WHERE user_id = ? AND starts_at < ? AND ends_at > ? LIMIT 1
-                """,
-                (self._profile_id, end, start),
-            ).fetchone() is not None
-
 
 if __name__ == "__main__":
     store = UserStore()
