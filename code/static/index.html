@@ -857,6 +857,9 @@
   .daily-done h3 { margin: 0; font: 600 28px/1.15 var(--serif); letter-spacing: -.015em; }
   .daily-sub { margin: 0 0 14px; color: var(--muted); font: 400 15px/1.4 var(--serif); }
   .daily-tickets { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  /* Tickets in a row share a height; while one is open to pick a time, the others keep their own. */
+  .daily-tickets:not(:has(.tk.open)) { align-items: stretch; }
+  .daily-tickets .tk .saved-main { align-self: center; }
   .daily-tickets .tk { cursor: pointer; }
   .daily-tickets .tk:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
   .tk-times { display: grid; gap: 8px; margin: 12px 0 14px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -1013,6 +1016,43 @@
   .ppanels { display: grid; }
   .ppanels > .ppanel { grid-area: 1 / 1; border: 0; background: none; padding: 24px 26px 28px; }
   .ppanels > .ppanel[inert] { visibility: hidden; }
+  /* Lively preferences: each panel wears its tab's colour, with a big faint drawing in the corner. */
+  .ppanels > .ppanel { --th: 255; position: relative; overflow: hidden; }
+  .ppanel > .pp-art { position: absolute; right: -18px; bottom: -22px; width: 190px; height: 190px; pointer-events: none;
+    color: oklch(0.86 0.07 var(--th)); stroke-width: 1.1; opacity: .55; transform: rotate(-8deg); }
+  .ppanel > :not(.pp-art) { position: relative; }
+  .flabel { display: flex !important; align-items: center; gap: 9px; font: 600 15px/1.2 var(--serif) !important; color: oklch(0.32 0.07 var(--th)); }
+  .fl-ic { display: grid; place-items: center; width: 28px; height: 28px; background: oklch(0.93 0.05 var(--th)); color: oklch(0.45 0.14 var(--th)); }
+  .fl-ic svg { width: 17px; height: 17px; }
+  .ppanel .switch input:checked + .track { background: oklch(0.55 0.15 var(--th)); }
+  .ppanel .field input:not([type=checkbox]):not([type=range]):focus { border-color: oklch(0.5 0.15 var(--th)); box-shadow: 0 0 0 3px oklch(0.92 0.05 var(--th)); }
+  #ptTravel .range input { background: linear-gradient(90deg, oklch(0.6 0.16 28) var(--pct, 50%), oklch(0.9 0.04 28) var(--pct, 50%)); }  /* hard edge: filled up to the handle, no fade */
+  #ptTravel .range input::-webkit-slider-thumb { border-color: oklch(0.5 0.15 28); box-shadow: 0 2px 6px oklch(0.5 0.15 28 / .3); }
+  #ptTravel .range output { color: oklch(0.45 0.15 28); }
+  /* Options with their own colour: soft wash when off, solid when chosen. */
+  .ppanel .mode { --mh: 255; border-color: oklch(0.86 0.05 var(--mh)); background: oklch(0.985 0.012 var(--mh)); color: oklch(0.3 0.06 var(--mh));
+                  font: 500 14.5px/1.2 var(--serif); }
+  .ppanel .mode svg { width: 24px; height: 24px; color: oklch(0.5 0.14 var(--mh)); }
+  .ppanel .mode:hover { border-color: oklch(0.6 0.14 var(--mh)); background: oklch(0.96 0.035 var(--mh)); }
+  .ppanel .mode.on { background: oklch(0.55 0.15 var(--mh)); border-color: oklch(0.55 0.15 var(--mh)); color: #fff; }
+  .ppanel .mode.on svg { color: #fff; }
+  #pWhen .mode, #pAttend .mode { padding: 12px 6px; }
+  #ptWhen .mode { --mh: var(--th) !important; border-color: var(--line-2); background: var(--surface); color: var(--ink); }
+  #ptWhen .mode svg { color: oklch(0.55 0.12 var(--th)); }
+  #ptWhen .mode.on svg { color: #fff; }
+  #ptWhen .mode:hover { border-color: oklch(0.7 0.1 var(--th)); background: oklch(0.985 0.015 var(--th)); }
+  #ptWhen .mode.on { background: oklch(0.62 0.13 var(--th)); border-color: oklch(0.62 0.13 var(--th)); color: #fff; }
+  /* Borough tiles: landmark icon and colour per borough (Profile and the intro). */
+  .boros .boro { --bh: 28; display: flex; align-items: center; justify-content: center; gap: 10px; color: oklch(0.3 0.07 var(--bh));
+          background: oklch(0.97 0.022 var(--bh)); }
+  .boros .boro .boro-ic { display: grid; place-items: center; width: 30px; height: 30px; background: oklch(0.92 0.05 var(--bh)); color: oklch(0.45 0.14 var(--bh));
+                   transition: transform .25s cubic-bezier(.2,.8,.3,1.4); }
+  .boros .boro .boro-ic svg { width: 20px; height: 20px; }
+  .boros .boro:hover { background: oklch(0.94 0.04 var(--bh)); }
+  .boros .boro:hover .boro-ic { transform: rotate(-8deg) scale(1.1); }
+  .boros .boro.on { background: oklch(0.56 0.15 var(--bh)); color: #fff; }
+  .boros .boro.on .boro-ic { background: oklch(1 0 0 / .22); color: #fff; }
+  @media (prefers-reduced-motion: reduce) { .boro .boro-ic { transition: none; } .boro:hover .boro-ic { transform: none; } }
   .ppanel .pcard-head h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .ppanel .pcard-head:not(:has(.hint:not(:empty))) { display: none; }
   .psaved .saved.saved2 { grid-template-columns: minmax(0, 1fr); }
@@ -1037,7 +1077,7 @@
   .addtopic { display: flex; gap: 8px; margin-top: 14px; }
   .addtopic input, .ask-form input { flex: 1; min-width: 0; height: 36px; border: 1px solid var(--line-2); border-radius: 0; padding: 0 12px; font-size: 15px; outline: none; background: var(--surface); }
   .addtopic input:focus, .ask-form input:focus { border-color: var(--ink); }
-  .boros { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .boros { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
   .boro { position: relative; height: 52px; border: 0; border-radius: 0; background: var(--sunken); color: var(--ink); font: 600 17px/1 var(--serif); cursor: pointer;
           transition: transform .2s cubic-bezier(.2,.8,.3,1.5), background .2s, color .2s; }
   .boro:hover { transform: translateY(-2px) rotate(-1deg); background: oklch(0.95 0.03 28); }
@@ -1052,7 +1092,7 @@
   .switch input:focus-visible + .track { outline: 2px solid var(--ink); outline-offset: 2px; }
   .switch.off { opacity: .45; cursor: default; }
   .seg { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  #pAttend { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #pAttend { grid-template-columns: repeat(4, minmax(0, 1fr)); }  /* same columns as the rows above and below, so edges line up */
   #pWhen .mode, #pAttend .mode { padding: 10px 6px; text-align: center; }
   .mode { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 12px 6px; border: 1.5px solid var(--line-2); border-radius: 0;
           background: var(--surface); color: var(--ink); cursor: pointer; font: 500 14px var(--sans);
@@ -1303,6 +1343,9 @@
   .btn:not(:disabled):active, .textbtn:active, .chip:active, .topic:active, .boro:active, .mode:active, .plink:active, .askfab:active { transform: scale(.96); }
   .boing { animation: boing .5s cubic-bezier(.3,1.6,.5,1); }
   @keyframes boing { 35% { transform: scale(1.07) rotate(-2deg); } 70% { transform: scale(.98) rotate(1deg); } }
+  /* In the preferences box only Interests tiles pop; every other tab's buttons stay put when pressed or hovered. */
+  .ppanel:not(#ptInterests) .boing { animation: none; }
+  .ppanel:not(#ptInterests) :is(.boro, .mode):is(:hover, :active), .ppanel:not(#ptInterests) .boro:hover .boro-ic { transform: none; }
   .confetti i.spark { width: 7px; height: 7px; border-radius: 50%; animation: spark .7s cubic-bezier(.2,.8,.3,1) forwards; }
   @keyframes spark { 0% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 100% { opacity: 0; transform: translate(calc(var(--x) - 50%), calc(var(--y) - 50%)) scale(.3); } }
   .confetti i.rain { top: -24px; animation-name: rain; animation-timing-function: cubic-bezier(.35,.1,.6,1); animation-fill-mode: both; }
@@ -1490,7 +1533,7 @@
         <div class="pbox">
           <div class="ptabs" role="tablist" aria-label="Preferences"><button type="button" role="tab" class="ptab" id="ptInterestsTab" style="--th: 150" aria-controls="ptInterests" aria-selected="true" tabindex="0"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 8a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10Z"/></svg>Interests</button><button type="button" role="tab" class="ptab" id="ptWhereTab" style="--th: 255" aria-controls="ptWhere" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg>Where</button><button type="button" role="tab" class="ptab" id="ptWhenTab" style="--th: 70" aria-controls="ptWhen" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>When and how</button><button type="button" role="tab" class="ptab" id="ptTravelTab" style="--th: 28" aria-controls="ptTravel" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="13" rx="3"/><path d="M6 11h12M9 20.5l1.5-4M15 20.5l-1.5-4"/><circle cx="9.3" cy="13.8" r=".6"/><circle cx="14.7" cy="13.8" r=".6"/></svg>Getting there</button><button type="button" role="tab" class="ptab" id="ptCalendarTab" style="--th: 320" aria-controls="ptCalendar" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg>Calendar</button></div>
           <div class="ppanels">
-        <section class="pcard ppanel" id="ptInterests" role="tabpanel" aria-labelledby="ptInterestsTab">
+        <section class="pcard ppanel" id="ptInterests" style="--th: 150" data-art="heart" role="tabpanel" aria-labelledby="ptInterestsTab">
           <div class="pcard-head"><h2>What you’re into</h2><span class="hint" id="pTopicCount"></span></div>
           <div class="topics" id="pTopics" role="group" aria-label="Interests"></div>
           <div class="addtopic">
@@ -1498,28 +1541,28 @@
             <button type="button" class="btn sm" id="pTopicAdd">Add</button>
           </div>
         </section>
-        <section class="pcard ppanel" id="ptWhere" role="tabpanel" aria-labelledby="ptWhereTab" inert>
+        <section class="pcard ppanel" id="ptWhere" style="--th: 255" data-art="map" role="tabpanel" aria-labelledby="ptWhereTab" inert>
           <div class="pcard-head"><h2>Where</h2></div>
           <div class="boros" id="pBoros" role="radiogroup" aria-label="Borough"></div>
           <label class="switch" id="pOnlyWrap"><input type="checkbox" id="pOnly"><span class="track" aria-hidden="true"></span><span>Only show this borough</span></label>
         </section>
-        <section class="pcard ppanel" id="ptWhen" role="tabpanel" aria-labelledby="ptWhenTab" inert>
+        <section class="pcard ppanel" id="ptWhen" style="--th: 70" data-art="sun" role="tabpanel" aria-labelledby="ptWhenTab" inert>
           <div class="pcard-head"><h2>When and how</h2></div>
-          <div class="field"><span>When you’re free</span><div class="seg" id="pWhen" role="radiogroup" aria-label="When you're free"></div></div>
-          <div class="field"><span>How you take part</span><div class="seg" id="pAttend" role="radiogroup" aria-label="In person or online"></div></div>
+          <div class="field"><span class="flabel" data-i="clock">When you’re free</span><div class="seg" id="pWhen" role="radiogroup" aria-label="When you're free"></div></div>
+          <div class="field"><span class="flabel" data-i="people">How you take part</span><div class="seg" id="pAttend" role="radiogroup" aria-label="In person or online"></div></div>
         </section>
-        <section class="pcard ppanel" id="ptTravel" role="tabpanel" aria-labelledby="ptTravelTab" inert>
+        <section class="pcard ppanel" id="ptTravel" style="--th: 28" data-art="train" role="tabpanel" aria-labelledby="ptTravelTab" inert>
           <div class="pcard-head"><h2>Getting there</h2></div>
-          <label class="field"><span>Usual starting point</span>
+          <label class="field"><span class="flabel" data-i="pin">Usual starting point</span>
             <input id="p_origin" list="stationlist" placeholder="Type to find a subway station" autocomplete="off">
             <datalist id="stationlist"></datalist>
           </label>
-          <div class="field"><span>How you get around</span><div class="seg" id="pModes" role="group" aria-label="How you get around"></div></div>
-          <div class="field"><span>Longest trip</span>
+          <div class="field"><span class="flabel" data-i="route">How you get around</span><div class="seg" id="pModes" role="group" aria-label="How you get around"></div></div>
+          <div class="field"><span class="flabel" data-i="timer">Longest trip</span>
             <div class="range"><input type="range" id="pTrip" min="10" max="125" step="5" aria-label="Longest trip in minutes"><output id="pTripOut" for="pTrip"></output></div>
           </div>
         </section>
-        <section class="pcard ppanel" id="ptCalendar" role="tabpanel" aria-labelledby="ptCalendarTab" inert>
+        <section class="pcard ppanel" id="ptCalendar" style="--th: 320" data-art="calendar" role="tabpanel" aria-labelledby="ptCalendarTab" inert>
           <div class="pcard-head"><h2>Your calendar</h2></div>
           <label class="switch"><input type="checkbox" id="p_avoid"><span class="track" aria-hidden="true"></span><span>Skip events that overlap my calendar</span></label>
           <div id="gcalBox" class="gcalbox"></div>
@@ -2979,6 +3022,22 @@ function shortWhen(o) {
 }
 function placeOf(o, card) { return o.display_location || card.display_location || 'Location not published'; }
 const ICONS = {
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4',
+  moon: 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5zM16 4.5v2M15 5.5h2',
+  weekend: 'M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM4 9h16M8 3v3M16 3v3M7 13h3v3H7zM14 13h3v3h-3z',
+  laptop: 'M5 6h14v9H5zM3 18h18M10 18l.5-1h3l.5 1',
+  either: 'M7 7h11l-3-3M17 17H6l3 3',
+  route: 'M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM8 17h6a3 3 0 0 0 0-6h-4a3 3 0 0 1 0-6h6',
+  timer: 'M12 8v5l2.5 1.5M10 2.5h4M12 4.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17zM18.5 6l1.5-1.5',
+  heart: 'M12 20s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 7.5a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10z',
+  bridge: 'M3 18h18M5 18V9M19 18V9M5 9c4 4 10 4 14 0M8.5 18v-5M12 18v-4.5M15.5 18v-5M4 9h2M18 9h2',
+  spire: 'M12 2.5v3M10.5 5.5h3V9h-3zM9.5 9h5v4h-5zM8 13h8v8H8zM5 21h14',
+  globe: 'M12 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM6 10.5h12M12 4.5c2 1.7 2 10.3 0 12M12 4.5c-2 1.7-2 10.3 0 12M3.5 8.5c1 6 12 9 17 3M12 16.5v4M8.5 20.5h7',
+  arch: 'M4 21V10l8-6 8 6v11M9 21v-6a3 3 0 0 1 6 0v6M3 21h18',
+  ferry: 'M3 16l2 4h14l2-4zM6 16v-4h12v4M9 12V9h6v3M12 9V6M2 21.5c1.5-1 3-1 4.5 0s3 1 4.5 0 3-1 4.5 0 3 1 4.5 0',
+  map: 'M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14',
+  tree: 'M12 21v-5M12 3l5 7h-3l4 6H6l4-6H7z',
+  bell: 'M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0',
   clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z',
   pin: 'M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11zM14.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0z',
   door: 'M6 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17M3 21h18M14 12h.01',
@@ -4272,6 +4331,9 @@ const BOROUGHS = ['Bronx', 'Brooklyn', 'Manhattan', 'Queens', 'Staten Island'];
 const MODES = [['public transit', 'Transit', 'train'], ['walk', 'Walk', 'walk'], ['bike', 'Bike', 'bike'], ['car', 'Car', 'car']];
 const WHEN = [['', 'Any time'], ['weekends', 'Weekends'], ['weekday_evenings', 'Weekday evenings'], ['daytime', 'Daytime']];
 const ATTEND = [['', 'Either'], ['in_person', 'In person'], ['online', 'Online']];
+const OPTION_LOOK = {when: {'': ['clock', 255], weekends: ['weekend', 150], weekday_evenings: ['moon', 290], daytime: ['sun', 70]},
+                     attend: {'': ['either', 255], in_person: ['people', 28], online: ['laptop', 200]},
+                     transport: {'public transit': 320, walk: 150, bike: 70, car: 255}};
 const TRIP_MAX = 125;  // slider's last stop means "no limit"
 function interestTone(t) {
   const hit = TOPICS.find(x => x[1] === String(t).toLowerCase());
@@ -4306,9 +4368,12 @@ function checkMark() {
 }
 function boing(node) { node.classList.remove('boing'); void node.offsetWidth; node.classList.add('boing'); }
 /** One interest tile. `where` decides which draft it edits (the profile page or the opening intro). */
-function topicTile(label, value, state, onChange) {
+// Interest tiles cycle through six colours so neighbours (side by side or stacked) never match.
+const TILE_HUES = [152, 255, 28, 72, 200, 330];
+function topicTile(label, value, state, onChange, index) {
   const on = state.interests.some(x => x.toLowerCase() === value.toLowerCase());
-  const btn = el('button', {type: 'button', class: 'topic' + (on ? ' on' : ''), 'data-tone': interestTone(value), 'aria-pressed': String(on)},
+  const btn = el('button', {type: 'button', class: 'topic' + (on ? ' on' : ''), 'data-tone': interestTone(value), 'aria-pressed': String(on),
+    style: index == null ? null : '--h: ' + TILE_HUES[index % TILE_HUES.length]},
     el('span', {class: 'tcheck'}, checkMark()), el('span', {class: 'tlabel', text: label}));
   btn.onclick = () => {
     const now = !state.interests.some(x => x.toLowerCase() === value.toLowerCase());
@@ -4321,14 +4386,18 @@ function topicTile(label, value, state, onChange) {
 }
 function topicTiles(state, extra, onChange) {
   const custom = [...new Set([...(extra || []), ...state.interests].filter(v => !TOPICS.some(t => t[1] === v.toLowerCase())))];
-  return [...TOPICS.map(([label, value]) => topicTile(label, value, state, onChange)),
-          ...custom.map(value => topicTile(value, value, state, onChange))];
+  return [...TOPICS.map(([label, value], i) => topicTile(label, value, state, onChange, i)),
+          ...custom.map((value, i) => topicTile(value, value, state, onChange, TOPICS.length + i))];
 }
+// Each borough gets a landmark and a colour: the Bronx's trees, Brooklyn's bridge, Manhattan's spires,
+// Queens's Unisphere, Staten Island's ferry.
+const BORO_LOOK = {'': ['map', 320], Bronx: ['tree', 150], Brooklyn: ['bridge', 28], Manhattan: ['spire', 255], Queens: ['globe', 70], 'Staten Island': ['ferry', 200]};
 function boroTiles(state, onChange, withAnywhere) {
   const list = (withAnywhere ? [''] : []).concat(BOROUGHS);
   const tiles = list.map(name => {
+    const [ic, hue] = BORO_LOOK[name] || ['pin', 28];
     const btn = el('button', {type: 'button', role: 'radio', class: 'boro' + (state.borough === name ? ' on' : ''),
-      'aria-checked': String(state.borough === name), text: name || 'Anywhere'});
+      'aria-checked': String(state.borough === name), style: '--bh: ' + hue}, el('span', {class: 'boro-ic'}, icon(ic)), el('span', {class: 'boro-name', text: name || 'Anywhere'}));
     btn.onclick = () => {
       state.borough = name;
       for (const t of btn.parentNode.parentNode.querySelectorAll('.boro')) { const on = t === btn; t.classList.toggle('on', on); t.setAttribute('aria-checked', String(on)); }
@@ -4346,7 +4415,8 @@ function renderProfile() {
   $('pBoros').replaceChildren(...boroTiles(draft, () => { syncOnly(); changed(); }, true));
   syncOnly();
   $('pModes').replaceChildren(...MODES.map(([value, label, ic]) => {
-    const btn = el('button', {type: 'button', class: 'mode' + (draft.transport === value ? ' on' : ''), 'aria-pressed': String(draft.transport === value)}, icon(ic), el('span', {text: label}));
+    const btn = el('button', {type: 'button', class: 'mode' + (draft.transport === value ? ' on' : ''), 'aria-pressed': String(draft.transport === value),
+      style: '--mh: ' + (OPTION_LOOK.transport[value] || 255)}, icon(ic), el('span', {text: label}));
     btn.onclick = () => {
       draft.transport = draft.transport === value ? '' : value;
       for (const m of $('pModes').children) { const on = m === btn && draft.transport === value; m.classList.toggle('on', on); m.setAttribute('aria-pressed', String(on)); }
@@ -4356,8 +4426,9 @@ function renderProfile() {
   }));
   for (const [box, options, key] of [['pWhen', WHEN, 'when'], ['pAttend', ATTEND, 'attend']]) {
     $(box).replaceChildren(...options.map(([value, label]) => {
+      const [ic, hue] = OPTION_LOOK[key][value] || ['clock', 255];
       const btn = el('button', {type: 'button', role: 'radio', class: 'mode' + (draft[key] === value ? ' on' : ''),
-        'aria-checked': String(draft[key] === value)}, el('span', {text: label}));
+        'aria-checked': String(draft[key] === value), style: '--mh: ' + hue}, icon(ic), el('span', {text: label}));
       btn.onclick = () => {
         draft[key] = value;
         for (const m of $(box).children) { const on = m === btn; m.classList.toggle('on', on); m.setAttribute('aria-checked', String(on)); }
@@ -4413,6 +4484,13 @@ function addTopic() {
 }
 $('pTopicAdd').onclick = addTopic;
 $('pTopicNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addTopic(); } });
+/* Preferences: label icons and the faint drawing in each panel's corner. */
+for (const node of document.querySelectorAll('.flabel[data-i]')) node.prepend(el('span', {class: 'fl-ic'}, icon(node.dataset.i)));
+for (const panel of document.querySelectorAll('.ppanel[data-art]')) {
+  const art = icon(panel.dataset.art);
+  art.setAttribute('class', 'pp-art'); art.removeAttribute('width'); art.removeAttribute('height');
+  panel.prepend(art);
+}
 /* Preferences tabs: click or arrow keys move between panels. */
 {
   const tabs = [...document.querySelectorAll('.ptabs .ptab')];
