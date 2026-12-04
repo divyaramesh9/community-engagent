@@ -874,3 +874,36 @@ class Regression(unittest.TestCase):
         self.assertEqual(search_events(db_path=self.path).eligible_count, 1)
         self.db.commit()
         self.assertEqual(search_events(db_path=self.path).eligible_count, 2)
+
+
+class SearchWordingChecks(unittest.TestCase):
+    def test_plural_and_singular_topics_score_alike(self):
+        from event_retrieval import topic_words
+        self.assertEqual(topic_words("Parks libraries classes meetings"),
+                         topic_words("park library class meeting"))
+        self.assertEqual(topic_words("this bus access"), ["this", "bus", "access"])
+
+    def test_spelled_out_dates_and_this_month_become_date_filters(self):
+        from rule_interpreter import RuleInterpreter
+        now = lambda: datetime(2026, 12, 2, 10, 0)
+        interp = RuleInterpreter(now)
+        for text, expected in [("Park cleanups on December 12", ("2026-12-12", "2026-12-12")),
+                               ("Volunteering on 12/12", ("2026-12-12", "2026-12-12")),
+                               ("Workshops on Jan 3rd", ("2027-01-03", "2027-01-03")),
+                               ("Workshops this month", ("2026-12-02", "2026-12-31"))]:
+            out = interp({"user": text, "today": "2026-12-02", "session": {}, "preferences": {}, "history": []})
+            got = (out["filter_updates"].get("date_from"), out["filter_updates"].get("date_to"))
+            self.assertEqual(got, expected, text)
+            self.assertNotRegex(out.get("query", ""), r"\d|December|Jan|month|\bon\b", text)
+
+
+class NewPreferenceChecks(unittest.TestCase):
+    def test_validation_and_defaults(self):
+        from interpretation_contract import preference_defaults, validate_preference_updates
+        self.assertEqual(validate_preference_updates({"availability": "weekday_evenings", "attendance_mode": "online"}),
+                         {"availability": "weekday_evenings", "attendance_mode": "online"})
+        for bad in ({"availability": "mornings"}, {"attendance_mode": "hybrid"}):
+            with self.assertRaises(ValueError):
+                validate_preference_updates(bad)
+        filters, _travel, _hint = preference_defaults({"availability": "weekday_evenings"})
+        self.assertEqual(filters, {"weekdays": [0, 1, 2, 3, 4], "start_time_from": "17:00"})

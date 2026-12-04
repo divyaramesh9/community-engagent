@@ -22,7 +22,7 @@ import uuid
 from agent_calendar import CalendarWorkflow
 from agent_preferences import PreferenceFeedbackWorkflow
 from agent_travel_weather import TravelWeatherWorkflow
-from conversation_terms import BOROUGHS, PREFERENCE_KEYS
+from conversation_terms import AVAILABILITY_FILTERS, BOROUGHS, PREFERENCE_KEYS
 from conversation_text import (_borough_exclusions, _compact_reference,
                                _corrected_borough_fragment,
                                _event_position_reference,
@@ -43,9 +43,10 @@ from interpretation_contract import (InterpretationError, preference_defaults,
 from response_formatting import (_diagnostic_notes, _filters_text,
                                  _readable_date, _redacted_interpretation_value,
                                  _relaxation_offer, _soft_borough_from_texts,
-                                 event_card, flatten_occurrences)
+                                 event_card, flatten_occurrences, results_heading)
 from style_policy import (NEVER_MIND_MESSAGE, START_OVER_MESSAGE,
-                          clean_reply_text, is_tone_override_request)
+                          clean_reply_text, is_tone_override_request,
+                          is_appropriate_heading)
 from tools import get_travel_time, get_weather_forecast
 
 MAX_MODEL_CALLS = 2  # one interpretation plus a single corrective retry
@@ -99,11 +100,13 @@ class Session:
     history: list = field(default_factory=list)  # [{"user":..., "assistant":...}]
     turn_index: int = 0
     filter_provenance: dict = field(default_factory=dict)  # filter -> {source, turn}
+    heading: str | None = None  # the interpreter's label for the current results, if it gave one
 
     def snapshot(self):
         """State shared with the interpreter. Contains no publisher content."""
         return {
             "query": self.query,
+            "heading": self.heading,
             "filters": self.filters,
             "travel": self.travel,
             "soft_preferences": self.soft_preferences,
@@ -201,6 +204,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             except Exception:
                 pass
         session.query = None
+        session.heading = None
         session.filters = {}
         session.travel = {}
         session.soft_preferences = []
@@ -322,6 +326,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         """Apply validated conversational state updates before an action."""
         if interp["reset"]:
             session.filters, session.query, session.travel = {}, None, {}
+            session.heading = None
             session.soft_preferences = []
             session.citywide = False
             session.disabled_defaults = set()
@@ -337,6 +342,13 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 "source": "conversation", "turn": session.turn_index}
         if interp["query"]:
             session.query = interp["query"]
+        # The results heading follows the conversation: a new one from the
+        # interpreter replaces the old; any other change to the search drops a
+        # stale one so the backend describes the search afresh.
+        if interp.get("heading"):
+            session.heading = interp["heading"]
+        elif interp["query"] or interp["filter_updates"] or interp["remove_filters"]:
+            session.heading = None
         session.travel.update(interp["travel"])
         if interp["soft"]:
             if _soft_borough_from_texts(interp["soft"]):
@@ -572,6 +584,14 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         defaults, travel, interests = preference_defaults(prefs)
         filters = {key: value for key, value in defaults.items()
                    if key not in session.disabled_defaults}
+        # A specific day or weekday named in this conversation outranks the
+        # saved "when I'm free" window, so asking about Tuesday shows Tuesday.
+        named_day = session.filters.get("weekdays") or (
+            session.filters.get("date_from")
+            and session.filters.get("date_from") == session.filters.get("date_to"))
+        if named_day and prefs.get("availability"):
+            for name in AVAILABILITY_FILTERS.get(prefs["availability"], {}):
+                filters.pop(name, None)
         filters.update(session.filters)
         travel = {**travel, **session.travel}
         query = session.query or interests or ""
@@ -677,6 +697,9 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                    "origin_configured": bool(travel.get("origin")),
                    "method": travel.get("method"),
                    "soft_preferences": list(session.soft_preferences)}
+        heading = session.heading if is_appropriate_heading(session.heading) else None
+        applied["heading"] = heading or results_heading(
+            query, filters, soft_borough=soft_borough, today=self.now().date())
         trace["workflow"] = "search"
         try:
             result = self._run_tool(
@@ -985,7 +1008,11 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         events = result.get("events") or []
         scope = _filters_text(filters)
         where = f" {scope}" if scope else ""
-        if events:
+        if query == BROWSE_ALL_QUERY:
+            # A broad browse has no topic worth quoting back to the user.
+            message = (f"I found {len(events)} thing{'' if len(events) == 1 else 's'} to do{where}."
+                       if events else f"I couldn't find anything{where} in this search.")
+        elif events:
             message = (f"I found {len(events)} matching "
                        f"opportunit{'y' if len(events) == 1 else 'ies'} "
                        f"for “{query}”{where}.")
@@ -1000,11 +1027,15 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             result, exclude={offer["diagnostic"]} if offer and offer.get("diagnostic") else ())
         if notes:
             message += " Note: " + "; ".join(notes) + "."
-        if not events and not notes:
+        browse_only = query == BROWSE_ALL_QUERY and not (
+            set(filters or {}) - {"date_from", "date_to", "weekdays"})
+        if not events and not notes and not browse_only:
             message += (" That doesn't mean nothing matching exists in NYC — "
                         "the catalog and checks are bounded.")
         if offer:
             message += " " + offer["question"]
+        elif not events and browse_only:
+            message += " Try another day, or a wider window like “this weekend”."
         elif not events:
             message += (" You can ask me to relax a specific requirement — "
                         "for example “relax the borough requirement” — "

@@ -8,6 +8,9 @@ Uses only the standard library. Run from the repository root:
 
 Environment: GEMINI_API_KEY selects the model interpreter when present;
 GOOGLE_MAPS_API_KEY enables live travel/weather checks. Both are optional.
+GOOGLE_OAUTH_CLIENT_ID (optional, a public OAuth "Web application" client ID)
+lets the browser connect the user's Google Calendar; the token never reaches
+this server.
 
 Security boundary: this is still a single-user local demo, not production
 authentication. The server issues a random bearer session plus a CSRF token to
@@ -32,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent import Agent, PREFERENCE_KEYS, validate_preference_updates
 import calendar_approval
+import event_media
 from scrape_events import catalog_freshness, prepare_database
 from event_retrieval import DB_PATH as EVENT_DB_PATH, NY, LexicalRanker
 from subway_stations import station_options
@@ -135,6 +139,7 @@ def main():
         "--no-event-weather", action="store_true",
         help="do not prefetch occurrence weather onto search-response event cards")
     args = parser.parse_args()
+    event_media.configure(args.db)
 
     if args.interpreter == "rule":
         from interpreter import RuleInterpreter
@@ -184,6 +189,7 @@ def main():
             agent.interpreter, interp_mod.GeminiInterpreter) else "rule fallback",
         "verify": not args.no_verify,
         "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
+        "google_client_id": os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip() or None,
         "provider_outage_demo": args.simulate_provider_outage or None,
         "event_weather": agent.search_tools.include_event_weather,
         "startup_ms": startup_ms,
@@ -222,6 +228,18 @@ def main():
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_file(self, file, ctype):
+            data = file.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            # Images only: an SVG opened directly still cannot run script or load anything.
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
             self.end_headers()
             self.wfile.write(data)
 
@@ -269,6 +287,11 @@ def main():
                 return self._send(200, PAGE, "text/html; charset=utf-8")
             if path == "/api/health":
                 return self._send(200, status)
+            if path.startswith("/media/"):
+                found = event_media.media_file(path)
+                if found is None:
+                    return self._send(404, {"error": "not found"})
+                return self._send_file(*found)
             if path == "/api/subway-stations":
                 return self._send(200, {"stations": [
                     {"label": label, "value": value}
@@ -384,6 +407,13 @@ def main():
                 if type(event_id) is not int or event_id not in session.last_event_ids:
                     return self._send(400, {"error": "choose an occurrence currently shown in the results"})
                 return self._send(200, agent.propose_event_occurrence(session, event_id))
+
+            if path == "/api/calendar/propose_remove":
+                entry_id = body.get("entry_id")
+                if type(entry_id) is not int or not any(
+                        e["entry_id"] == entry_id for e in store.list_calendar_entries()):
+                    return self._send(400, {"error": "choose an entry that is on your calendar"})
+                return self._send(200, agent.propose_entry_removal(session, entry_id))
 
             if path == "/api/calendar/cancel":
                 preview_id = str(body.get("preview_id") or "")

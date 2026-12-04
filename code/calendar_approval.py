@@ -21,6 +21,18 @@ CREATE TABLE IF NOT EXISTS calendar_history (
 """
 
 
+class DuplicateEntry(ValueError):
+    """The change would leave two identical entries (same title, start and end) on the calendar."""
+
+
+def _duplicate_of(db, user, after, entry_id):
+    rows = db.execute("SELECT entry_id, title FROM calendar_entries WHERE user_id=? AND starts_at=? "
+                      "AND ends_at=? AND entry_id IS NOT ?",
+                      (user, after["starts_at"], after["ends_at"], entry_id)).fetchall()
+    key = " ".join(after["title"].split()).casefold()
+    return next((row[0] for row in rows if " ".join((row[1] or "").split()).casefold() == key), None)
+
+
 def _proposal(db, user, action, entry_id, changes):
     if action not in {"add", "edit", "remove"} or set(changes) - set(FIELDS):
         raise ValueError("Unknown action or calendar field")
@@ -65,6 +77,8 @@ def _proposal(db, user, action, entry_id, changes):
         after["starts_at"], after["ends_at"] = _calendar_interval(
             datetime.fromisoformat(after["starts_at"]), datetime.fromisoformat(after["ends_at"]))
         after["source_url"] = _calendar_source_url(after["source_url"])
+        if _duplicate_of(db, user, after, entry_id) is not None:
+            raise DuplicateEntry("that event is already on your calendar at the same time")
     return dict(action=action, entry_id=entry_id, before=before, after=after, changes=changes)
 
 

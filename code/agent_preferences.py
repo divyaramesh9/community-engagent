@@ -165,12 +165,9 @@ class PreferenceFeedbackWorkflow:
         except ValueError as error:
             return self._reply(f"I couldn't save that feedback: {error}",
                                trace=trace, error=True)
-        label = "Liked" if feedback["reaction"] == "like" else "Dismissed"
         title = occurrence.get("title") or "that event"
         return self._reply(
-            f"{label} “{title}”. "
-            + ("Future rankings apply the existing dismissal penalty."
-               if feedback["reaction"] == "dismiss" else
-               "The like is stored; likes do not currently change ranking."),
+            f"Got it. I'll hide “{title}” and rank things like it lower from now on."
+            if feedback["reaction"] == "dismiss" else f"Noted that you liked “{title}”.",
             trace=trace,
             feedback={"event_id": event_id, "reaction": feedback["reaction"]})

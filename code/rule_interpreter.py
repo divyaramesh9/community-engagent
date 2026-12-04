@@ -5,7 +5,7 @@ raw interpretation objects for the same validation contract as the model and
 never executes search, SQL, provider calls, or writes itself.
 """
 
-from datetime import timedelta
+from datetime import date, timedelta
 import re
 
 from conversation_terms import (BOROUGHS, DAY_NAMES,
@@ -13,6 +13,13 @@ from conversation_terms import (BOROUGHS, DAY_NAMES,
                                 normalize_transport)
 
 WEEKDAYS = DAY_NAMES
+MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+          "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+MONTH_DAY = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b"
+    r"(?:,?\s*(20\d{2})\b)?", re.I)
+SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(20\d{2}))?\b")
 
 BOROUGH_WORDS = {key: borough for key, borough in BOROUGHS.items()
                  if key != "the bronx"}
@@ -63,6 +70,9 @@ def _informal_topic_text(text):
     query = re.sub(r"\b(?:after work|after hours)\b", "", query, flags=re.I)
     query = re.sub(r"\b(?:in|within|around)\s+(?:the\s+)?(?:bronx|brooklyn|manhattan|queens|staten island)\b", "", query, flags=re.I)
     query = re.sub(r"\b(?:this|next|the following)\s+weekend\b", "", query, flags=re.I)
+    query = re.sub(r"\b(?:on\s+)?" + MONTH_DAY.pattern[2:], "", query, flags=re.I)
+    query = re.sub(r"\b(?:on\s+)?" + SLASH_DATE.pattern[2:], "", query)
+    query = re.sub(r"\b(?:this|the rest of the)\s+month\b", "", query, flags=re.I)
     query = re.sub(r"\bstuff\b", "", query, flags=re.I)
     return " ".join(query.split()) or str(text or "").strip("?.!")
 
@@ -166,7 +176,11 @@ class RuleInterpreter:
             weekend_weeks = 0
         elif re.search(r"\bnext weekend\b|\bfollowing weekend\b", lower):
             weekend_weeks = 1
-        if weekend_weeks is not None:
+        explicit_day = self._calendar_date(lower)
+        if explicit_day is not None:
+            update["date_from"] = update["date_to"] = explicit_day.isoformat()
+            remove.add("weekdays")
+        elif weekend_weeks is not None:
             saturday = self._next_weekday(5) + timedelta(weeks=weekend_weeks)
             update["date_from"], update["date_to"] = (
                 saturday.isoformat(), (saturday + timedelta(days=1)).isoformat())
@@ -183,6 +197,12 @@ class RuleInterpreter:
             following = (start + timedelta(days=32)).replace(day=1)
             update["date_from"], update["date_to"] = (
                 start.isoformat(), (following - timedelta(days=1)).isoformat())
+            remove.add("weekdays")
+        elif re.search(r"\b(?:this|the rest of the)\s+month\b", lower):
+            today = self.now().date()
+            following = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
+            update["date_from"], update["date_to"] = (
+                today.isoformat(), (following - timedelta(days=1)).isoformat())
             remove.add("weekdays")
         elif re.search(r"\btoday\b|\btomorrow\b", lower):
             day = self.now().date() + timedelta(
@@ -249,10 +269,13 @@ class RuleInterpreter:
             update["avoid_calendar_conflicts"] = True
 
         is_filter_only = update and not re.search(
-            r"\b(?:clean|volunteer|park|meetings?|board|hearing|town halls?|"
-            r"workshop|tutor|pantry|food|garden|plant|protest|rally|civic|"
+            r"\b(?:clean|clean ?up|volunteer|park|meeting|board|hearing|town hall|"
+            r"workshop|class|tutor|pantry|food|garden|plant|protest|rally|civic|"
             r"orient|train|help|serve|senior|mutual aid|library|river|"
-            r"trail|beach|steward|voter|registration|campaign(?:ing)?)\b", lower)
+            r"trail|beach|steward|voter|vot|registration|campaign|housing|tenant|"
+            r"school|health|transit|bike|concert|music|art|festival|market|tour|"
+            r"sport|compost|recycl|tree|film|movie|cook|election|forum|youth)"
+            r"(?:s|es|ing|ings|ed|er|ers)?\b", lower)
 
         if re.search(r"\binstead\b|\bactually\b|\bjust\b|\bonly\b", lower) or is_filter_only:
             reset = False
@@ -450,9 +473,14 @@ class RuleInterpreter:
                 return done(clears=["interests"])
             if re.search(r"calendar conflicts?|avoid conflicts?", lower):
                 return done(clears=["avoid_calendar_conflicts"])
+            if re.search(r"online|in[- ]person|attend", lower):
+                return done(clears=["attendance_mode"])
+            if re.search(r"availability|when i(?:'?m| am) free|free time|weekends?|evenings?|daytime", lower):
+                return done(clears=["availability"])
             return {"action": "message", "message":
                     "I can forget a saved borough, interests, starting point, "
-                    "transport mode, travel limit, or calendar-conflict preference."}
+                    "transport mode, travel limit, calendar-conflict, online/in-person, "
+                    "or when-you're-free preference."}
 
         updates = {}
         borough_hit = next((borough for word, borough in BOROUGH_WORDS.items()
@@ -487,6 +515,18 @@ class RuleInterpreter:
         if re.search(r"avoid (?:my )?(?:calendar )?conflicts?|conflict-free", lower):
             updates["avoid_calendar_conflicts"] = True
 
+        if re.search(r"\bonline\b|\bvirtual\b|\bremote\b", lower) and re.search(r"\bonly\b|\bprefer\b|\bevents?\b", lower):
+            updates["attendance_mode"] = "online"
+        elif re.search(r"\bin[- ]person\b", lower):
+            updates["attendance_mode"] = "in_person"
+
+        if re.search(r"\bweekends?\b", lower) and re.search(r"\bfree\b|\bavailable\b|\bonly\b", lower):
+            updates["availability"] = "weekends"
+        elif re.search(r"\b(?:weekday |week ?night|after work|evenings?)\b", lower) and re.search(r"\bfree\b|\bavailable\b|\bonly\b", lower):
+            updates["availability"] = "weekday_evenings"
+        elif re.search(r"\bduring the day\b|\bdaytime\b", lower) and re.search(r"\bfree\b|\bavailable\b|\bonly\b", lower):
+            updates["availability"] = "daytime"
+
         interests = re.search(r"(?:interested in|interest is|interests are)\s+(.+?)[.!?]*$", text, re.I)
         if interests:
             values = [part.strip(" ,.;") for part in re.split(r"\s*(?:,|;|\band\b)\s*", interests.group(1))]
@@ -499,7 +539,8 @@ class RuleInterpreter:
         return {"action": "message", "message":
                 "I can remember interests, a borough preference or requirement, "
                 "your usual starting point, transport mode, a travel-time limit, "
-                "or whether to avoid calendar conflicts."}
+                "whether to avoid calendar conflicts, online or in person, "
+                "or when you're free (weekends, weekday evenings, or daytime)."}
 
     def _clock(self, fragment, default_meridiem=None):
         text = fragment.strip().lower().replace(".", "")
@@ -523,6 +564,29 @@ class RuleInterpreter:
             return None
         return f"{hour:02d}:{minute:02d}"
 
+    def _calendar_date(self, lower):
+        """A spelled-out date ("December 9", "Dec 9th", "12/9"); without a year, the next such date."""
+        month = day = year = None
+        named = MONTH_DAY.search(lower)
+        if named:
+            month, day = MONTHS[named.group(1)[:3].lower()], int(named.group(2))
+            year = int(named.group(3)) if named.group(3) else None
+        else:
+            slashed = SLASH_DATE.search(lower)
+            if slashed:
+                month, day = int(slashed.group(1)), int(slashed.group(2))
+                year = int(slashed.group(3)) if slashed.group(3) else None
+        if month is None:
+            return None
+        today = self.now().date()
+        try:
+            found = date(year or today.year, month, day)
+            if year is None and found < today:
+                found = date(today.year + 1, month, day)
+        except ValueError:
+            return None
+        return found
+
     def _date_text(self, lower):
         relative = re.search(r"\b(today|tomorrow)\b", lower)
         if relative:
@@ -531,6 +595,9 @@ class RuleInterpreter:
         explicit = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", lower)
         if explicit:
             return explicit.group(1)
+        spelled = self._calendar_date(lower)
+        if spelled is not None:
+            return spelled.isoformat()
         for name, weekday in WEEKDAYS.items():
             if re.search(rf"\b{name}\b", lower):
                 return self._next_weekday(weekday).isoformat()

@@ -419,6 +419,9 @@ def _generic_browse_request(text):
         r"\b(?:today|tomorrow|tonight|morning|afternoon|evening)\b",
         r"\b(?:indoors?|outdoors?|online|virtual|remote|in person|only)\b",
         r"\b(?:on\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+        r"\b(?:on\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+        r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s*20\d{2})?",
+        r"\b(?:on\s+)?\d{1,2}/\d{1,2}(?:/20\d{2})?\b",
     )
     for pattern in removals:
         remainder = re.sub(pattern, " ", remainder)

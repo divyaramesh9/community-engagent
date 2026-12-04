@@ -216,6 +216,49 @@ class TestConversationalIntegration(BackendCase):
         self.assertEqual(entries[0]["event_id"], second_id)
         self.assertEqual(entries[0]["title"], "Park Cleanup")
 
+    def test_c2_same_event_cannot_be_added_twice(self):
+        event_id = self.add_record("Park Cleanup", start="10:00", end="12:00")
+        agent = self.make_agent()
+        session = agent.new_session()
+        agent.handle(session, "park cleanups")
+        first = agent.propose_event_occurrence(session, event_id)
+        self.assertEqual(first["proposal"]["status"], "approval_required")
+        self.commit_current_preview(session)
+        self.assertEqual(len(self.store.list_calendar_entries()), 1)
+
+        again = agent.propose_event_occurrence(session, event_id)
+        self.assertIsNone(again["proposal"])
+        self.assertFalse(again["error"])
+        self.assertIn("already on your calendar", again["message"])
+        # The storage layer refuses it too, whatever path proposes it.
+        with self.assertRaises(calendar_approval.DuplicateEntry):
+            self.calendar.preview_calendar_edit("add", **{
+                k: first_entry[k] for first_entry in self.store.list_calendar_entries()
+                for k in ("title", "location", "starts_at", "ends_at", "event_id", "source_url")})
+        self.assertEqual(len(self.store.list_calendar_entries()), 1)
+
+        # Removing from the calendar screen still stops at the preview.
+        entry_id = self.store.list_calendar_entries()[0]["entry_id"]
+        removal = agent.propose_entry_removal(session, entry_id)
+        self.assertEqual(removal["proposal"]["status"], "approval_required")
+        self.assertEqual(removal["proposal"]["action"], "remove")
+        self.assertEqual(len(self.store.list_calendar_entries()), 1)
+        self.commit_current_preview(session)
+        self.assertEqual(self.store.list_calendar_entries(), [])
+
+    def test_c3_saved_availability_and_attendance_shape_searches(self):
+        self.store.update_preferences({"availability": "weekends", "attendance_mode": "in_person"})
+        agent = self.make_agent()
+        session = agent.new_session()
+        _query, filters, _travel, _soft = agent._effective(session)
+        self.assertEqual(filters["weekdays"], [5, 6])
+        self.assertEqual(filters["attendance_mode"], "in_person")
+        # Naming a specific day in the conversation outranks the saved window.
+        session.filters = {"date_from": "2026-12-08", "date_to": "2026-12-08"}
+        _query, filters, _travel, _soft = agent._effective(session)
+        self.assertNotIn("weekdays", filters)
+        self.assertEqual(filters["attendance_mode"], "in_person")
+
     def test_d_travel_success_is_preserved_when_weather_fails(self):
         self.add_record("Park Cleanup")
         self.store.update_preferences({

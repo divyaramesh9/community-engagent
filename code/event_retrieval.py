@@ -161,9 +161,20 @@ def canonicalize_topic_text(value):
     return text
 
 
+def _singular(word):
+    """Fold simple English plurals so "parks" scores against "Park" (applied to queries and events alike)."""
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 4 and word.endswith(("sses", "xes", "ches", "shes")):
+        return word[:-2]
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
 def topic_words(value):
     """Tokenize text for topical scoring with synonym canonicalization."""
-    return re.findall(r"[^\W_]+", canonicalize_topic_text(value))
+    return [_singular(word) for word in re.findall(r"[^\W_]+", canonicalize_topic_text(value))]
 
 
 def words(value):

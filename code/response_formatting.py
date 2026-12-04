@@ -5,10 +5,13 @@ structures or user-facing explanatory text. No model-authored content is
 trusted as fact.
 """
 
-from datetime import date
+from datetime import date, datetime, timedelta
 import re
+from zoneinfo import ZoneInfo
 
 from conversation_terms import BOROUGHS
+from style_policy import is_appropriate_heading
+from event_media import event_image
 
 
 def _soft_borough_from_texts(values):
@@ -66,6 +69,8 @@ def event_card(event):
         "event_type": event.get("event_type"),
         "borough": event.get("borough"),
         "occurrence_count": event.get("occurrence_count"),
+        # A photo, venue picture or host logo already saved locally; None keeps the drawing.
+        "image": event_image(event),
         "occurrences": [_public_schedule(option)
                         for option in event.get("occurrences") or []],
     })
@@ -294,3 +299,118 @@ def _redacted_interpretation_value(key, value):
                     changes[field_name] = "[redacted]"
             value["changes"] = changes
     return _redact_trace_data(value)
+
+
+DEFAULT_HEADING = "For you"
+_BROAD_QUERIES = {"civic and community events", "events", "things to do"}
+_DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def _month_day(value):
+    return f"{value.strftime('%B')} {value.day}"
+
+
+def _when_phrase(filters, today):
+    """A short, natural phrase for the date part of a search ("this weekend")."""
+    def parse(name):
+        try:
+            return date.fromisoformat(str(filters.get(name)))
+        except (TypeError, ValueError):
+            return None
+    start, end = parse("date_from"), parse("date_to")
+    if start and end:
+        ahead = (start - today).days
+        if start == end:
+            if ahead == 0:
+                return "today"
+            if ahead == 1:
+                return "tomorrow"
+            if 1 < ahead < 7:
+                return "on " + _DAY_NAMES[start.weekday()]
+            return "on " + _month_day(start)
+        if start.weekday() == 5 and (end - start).days == 1:
+            return "this weekend" if 0 <= ahead < 7 else "the weekend of " + _month_day(start)
+        if ahead <= 0 and (end - today).days <= 6:
+            return "this week"
+        if start.month == end.month:
+            return f"{_month_day(start)}–{end.day}"
+        return f"{_month_day(start)} – {_month_day(end)}"
+    if start:
+        return "from " + _month_day(start)
+    if end:
+        return "through " + _month_day(end)
+    days = sorted(set(filters.get("weekdays") or []))
+    if days == [5, 6]:
+        return "on weekends"
+    if days == [0, 1, 2, 3, 4]:
+        return "on weekdays"
+    if days and all(isinstance(d, int) and 0 <= d <= 6 for d in days):
+        names = [_DAY_NAMES[d] + "s" for d in days]
+        return "on " + (names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1])
+    return ""
+
+
+def _time_phrase(filters):
+    start, end = filters.get("start_time_from") or "", filters.get("start_time_to") or ""
+    if start and start >= "17:00":
+        return "in the evening"
+    if end and end <= "12:00":
+        return "in the morning"
+    if start >= "12:00" and end and end <= "17:00":
+        return "in the afternoon"
+    return ""
+
+
+# Conversational padding that a topic picked straight from a message can carry.
+_LEADING_FILLER = re.compile(r"^(?:(?:can you |could you |please )?(?:find|show|get|give)(?: me)?|i(?:'d| would)? (?:like|want|need)(?: to)?(?: find)?|looking for|any|some)\s+", re.I)
+_TRAILING_FILLER = re.compile(r"\s+(?:(?:that|which)\s+)?(?:i|we)\s+(?:can|could|might|would)\b.*$|\s+(?:for|near|around)\s+me\b.*$|\s+(?:please|thanks?)\b.*$", re.I)
+
+
+def _topic_words(query):
+    topic = " ".join(str(query or "").split()).strip(" .?!")
+    for _ in range(2):
+        topic = _LEADING_FILLER.sub("", topic)
+    return _TRAILING_FILLER.sub("", topic).strip(" ,.")
+
+
+def results_heading(query, filters, *, soft_borough=None, today=None):
+    """A short heading for a results list that sums up the search as the
+    conversation has shaped it so far: topic, place and time, e.g.
+    "Park cleanups in Brooklyn this weekend". Falls back to "For you" when the
+    search has nothing specific to name."""
+    filters = filters or {}
+    today = today or datetime.now(ZoneInfo("America/New_York")).date()
+    topic = _topic_words(query)
+    if topic and not is_appropriate_heading(topic):
+        topic = ""  # never repeat unsuitable wording back as a title; describe the rest of the search instead
+    boroughs = [b for b in filters.get("boroughs") or [] if isinstance(b, str)]
+    for name in boroughs + ([soft_borough] if soft_borough else []):
+        topic = re.sub(rf"\s+in\s+{re.escape(name)}$", "", topic, flags=re.IGNORECASE)
+    broad = not topic or topic.casefold() in _BROAD_QUERIES or "," in topic
+    words = topic.casefold()
+    lead = []
+    if filters.get("attendance_mode") == "online" and "online" not in words:
+        lead.append("online")
+    elif filters.get("attendance_mode") == "in_person" and "in person" not in words and "in-person" not in words:
+        lead.append("in-person")
+    if filters.get("setting") in ("indoor", "outdoor") and filters["setting"] not in words:
+        lead.append(filters["setting"])
+    if broad:
+        topic = "events" if lead else ""
+    tail = []
+    if boroughs and not any(b.casefold() in words for b in boroughs):
+        tail.append("in " + " or ".join("the Bronx" if b == "Bronx" else b for b in boroughs))
+    if isinstance(filters.get("location"), str) and filters["location"].strip():
+        tail.append("near " + filters["location"].strip())
+    for phrase in (_when_phrase(filters, today), _time_phrase(filters)):
+        if phrase:
+            tail.append(phrase)
+    if not topic and tail:
+        topic = "things to do"
+    if not topic:
+        return DEFAULT_HEADING
+    text = " ".join(lead + [topic[0].lower() + topic[1:] if lead else topic] + tail)
+    text = text[0].upper() + text[1:]
+    if len(text) > 80:
+        text = text[:80].rsplit(" ", 1)[0]
+    return text if is_appropriate_heading(text) else DEFAULT_HEADING
