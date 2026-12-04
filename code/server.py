@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent import Agent, PREFERENCE_KEYS, validate_preference_updates
+from agent import Agent, PREFERENCE_KEYS, flatten_occurrences, validate_preference_updates
 import calendar_approval
 import event_media
 from scrape_events import catalog_freshness, prepare_database
@@ -180,6 +180,8 @@ def main():
     store = agent.store
     calendar = agent.calendar_tools
     sessions = {}
+    MAX_SESSIONS = 200   # in-memory demo sessions; the oldest are dropped first
+    MAX_SHOWN = 600      # event rows remembered per browser session
     import interpreter as interp_mod
     status = {
         "catalog": str(args.db) + (" (missing!)" if not args.db.exists() else ""),
@@ -216,10 +218,36 @@ def main():
     def new_session():
         sid = secrets.token_urlsafe(24)
         record = {"csrf": secrets.token_urlsafe(32),
-                  "chats": {}, "chat_meta": []}
+                  "chats": {}, "chat_meta": [], "shown": {}}
+        while len(sessions) >= MAX_SESSIONS:
+            sessions.pop(next(iter(sessions)))
         sessions[sid] = record
         new_chat_session(record)
         return sid, record
+
+    def remember_shown(record, response):
+        """Keep the server's own copy of every event row shown to this browser.
+
+        Buttons on Today's picks, "See all picks" or an earlier chat can then act
+        on an event the person can see even after a newer search replaced the
+        chat's current list. Rows come from responses built here, never from the browser.
+        """
+        shown = record.setdefault("shown", {})
+        for row in flatten_occurrences((response or {}).get("events") or []):
+            if type(row.get("event_id")) is int:
+                shown.pop(row["event_id"], None)
+                shown[row["event_id"]] = row
+        while len(shown) > MAX_SHOWN:
+            shown.pop(next(iter(shown)))
+
+    def shown_to(record, session, event_id):
+        """The row for an event this browser can see, or None."""
+        if type(event_id) is not int:
+            return None
+        if event_id in session.last_event_ids:
+            return next((row for row in session.last_occurrences
+                         if row.get("event_id") == event_id), None) or {"event_id": event_id}
+        return (record.get("shown") or {}).get(event_id)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype="application/json"):
@@ -339,6 +367,15 @@ def main():
             if record is None:
                 return self._deny()
 
+            if path == "/api/picks":
+                # Today's picks: built from the saved profile alone, outside every chat.
+                try:
+                    response = agent.recommend_picks()
+                except Exception:
+                    return self._send(500, {"message": "Today's picks couldn't load.", "error": True})
+                remember_shown(record, response)
+                return self._send(200, response)
+
             if path == "/api/chats":
                 chat_id = new_chat_session(record, body.get("title"))
                 meta = record["chat_meta"][-1]
@@ -363,9 +400,16 @@ def main():
                     meta["title"] = first_message[:42] + ("…" if len(first_message) > 42 else "")
                     meta["titled"] = True
                     response["chat_title"] = meta["title"]
+                remember_shown(record, response)
                 return self._send(200, response)
 
             if path == "/api/reset":
+                pending = session.pending_preview or {}
+                if pending.get("preview_id"):
+                    try:
+                        calendar.cancel_calendar_preview(pending["preview_id"])
+                    except Exception:
+                        pass
                 record["chats"][chat_id] = agent.new_session()
                 return self._send(200, {"ok": True})
 
@@ -388,10 +432,14 @@ def main():
                 try:
                     event_id = body.get("event_id")
                     reaction = body.get("reaction")
-                    if type(event_id) is not int or event_id not in session.last_event_ids:
+                    if shown_to(record, session, event_id) is None:
                         raise ValueError("choose an occurrence currently shown in the results")
-                    if reaction not in {"like", "dismiss"}:
-                        raise ValueError("reaction must be like or dismiss")
+                    if reaction not in {"like", "dismiss", "unlike", "undismiss"}:
+                        raise ValueError("reaction must be like, dismiss, unlike or undismiss")
+                    if reaction in {"unlike", "undismiss"}:
+                        (store.clear_like if reaction == "unlike" else store.clear_dismissal)(event_id)
+                        return self._send(200, {"ok": True,
+                                                "feedback": store.get_event_feedback().get(event_id)})
                     action_id = body.get("action_id")
                     if reaction == "dismiss" and (not isinstance(action_id, str) or not action_id.strip()):
                         raise ValueError("dismissal requires a stable action_id")
@@ -404,9 +452,11 @@ def main():
 
             if path == "/api/calendar/propose_add":
                 event_id = body.get("event_id")
-                if type(event_id) is not int or event_id not in session.last_event_ids:
+                row = shown_to(record, session, event_id)
+                if row is None:
                     return self._send(400, {"error": "choose an occurrence currently shown in the results"})
-                return self._send(200, agent.propose_event_occurrence(session, event_id))
+                known = None if event_id in session.last_event_ids else row
+                return self._send(200, agent.propose_event_occurrence(session, event_id, known))
 
             if path == "/api/calendar/propose_remove":
                 entry_id = body.get("entry_id")

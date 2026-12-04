@@ -660,5 +660,5 @@ class TravelWeatherWorkflow:
                 if result.get(key) is not None}
         return {key: result.get(key) for key in (
             "status", "forecast_start", "forecast_end", "conditions",
-            "resolved_location", "error_code")
+            "temperature", "precipitation", "resolved_location", "error_code")
             if result.get(key) is not None}

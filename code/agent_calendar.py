@@ -233,13 +233,18 @@ class CalendarWorkflow:
                       "action": action, "conflict": conflict},
         )
 
-    def _propose_event_add(self, session, calendar, trace):
-        if not session.last_occurrences:
+    def _propose_event_add(self, session, calendar, trace, known=None):
+        if known is not None:
+            # A row the server itself showed this browser (another chat, or
+            # Today's picks); it carries the same verified fields as a result row.
+            occurrence, matches = dict(known), [known]
+        elif not session.last_occurrences:
             return self._reply(
                 "Search first and choose a specific shift; I don't "
                 "have a verified event occurrence to add yet.",
                 trace=trace, needs_clarification=True)
-        occurrence, matches = self._resolve_occurrence(session, calendar)
+        else:
+            occurrence, matches = self._resolve_occurrence(session, calendar)
         if occurrence is None:
             if matches:
                 session.pending_calendar = {
@@ -460,11 +465,16 @@ class CalendarWorkflow:
             return response
         return self._preview(session, trace, "remove", entry_id=entry["entry_id"])
 
-    def propose_event_occurrence(self, session, event_id):
-        """Trusted UI shortcut: propose adding one already-displayed shift."""
+    def propose_event_occurrence(self, session, event_id, occurrence=None):
+        """Trusted UI shortcut: propose adding one already-displayed shift.
+
+        occurrence is the server's own copy of a row shown elsewhere in this
+        browser session; it is never taken from the browser.
+        """
         trace = {"tool_calls": [], "model_calls": 0}
         return self._propose_event_add(
-            session, {"operation": "add_event", "event_id": event_id}, trace)
+            session, {"operation": "add_event", "event_id": event_id}, trace,
+            known=occurrence if occurrence and occurrence.get("event_id") == event_id else None)
 
     def propose_entry_removal(self, session, entry_id):
         """Trusted UI shortcut: propose removing one saved entry; still needs the preview's Confirm."""

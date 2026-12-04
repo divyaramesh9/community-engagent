@@ -353,7 +353,7 @@ class LexicalRanker:
                 if event["score"] > 0][:limit]
 
 
-def split_topic_list(query, *, maximum=4):
+def split_topic_list(query, *, maximum=8):
     """Split a multi-topic query into separate topic phrases, or [].
 
     Comma- and "or"-separated topic lists are OR conditions: "events related
@@ -365,7 +365,7 @@ def split_topic_list(query, *, maximum=4):
     ordinary single-query path.
     """
     text = " ".join(words(query))
-    if not text or len(text) > 200:
+    if not text or len(text) > 320:
         return []
     pieces = []
     for comma_part in re.split(r"\s*,\s*", query.strip()):
@@ -410,7 +410,37 @@ def merge_topic_rankings(per_topic, limit):
             best_rank[key] = min(best_rank.get(key, position), position)
     ordered = sorted(fused.items(),
                      key=lambda pair: (-pair[1][0], best_rank[pair[0]], pair[0]))
-    return [event for _key, (_score, event) in ordered[:limit]]
+    # The fused value becomes the score, so later re-sorting keeps the fused order
+    # instead of comparing raw scores from different topics.
+    return [dict(event, score=score) for _key, (score, event) in ordered[:limit]]
+
+
+# A saved flexible borough reaches the search as a trailing " in <Borough>" on the
+# query (see Agent._effective). It is lifted off the ranking text and applied as a
+# boost instead, so it neither sticks to the last topic of a list nor depends on
+# the borough being spelled out in an event's description.
+_SOFT_BOROUGH = re.compile(r"\s+in\s+(the bronx|bronx|brooklyn|manhattan|queens|staten island)\s*$", re.I)
+_BOROUGH_NAMES = {"the bronx": "Bronx", "bronx": "Bronx", "brooklyn": "Brooklyn", "manhattan": "Manhattan",
+                  "queens": "Queens", "staten island": "Staten Island"}
+# Boosts are a share of the spread of relevance scores in this search, so they mean
+# the same for every ranker and never lift an irrelevant event into the results.
+SOFT_BOROUGH_BOOST = 0.35
+LIKED_ORGANIZER_BOOST = 0.2
+LIKED_TYPE_BOOST = 0.1
+
+
+def event_signature(title, organizer):
+    """One event across all its dates: the same title and host (matches the page's grouping)."""
+    norm = lambda value: " ".join(re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).split())
+    return norm(title), norm(organizer)
+
+
+def soft_borough_of(query, filters):
+    """(ranking text, preferred borough or None) for a query."""
+    match = _SOFT_BOROUGH.search(query or "")
+    if not match or filters.boroughs:
+        return query, None
+    return query[:match.start()], _BOROUGH_NAMES[match.group(1).casefold()]
 
 
 def _validate_search_inputs(filters, limit):
@@ -472,6 +502,7 @@ def search_events(
     display "N matching times" when a recommendation offers multiple slots.
     """
     _validate_search_inputs(filters, limit)
+    query, soft_borough = soft_borough_of(query, filters)
     maximum = filters.max_travel_minutes
     max_precipitation = filters.max_precipitation_probability
 
@@ -512,12 +543,20 @@ def search_events(
     if filters.avoid_calendar_conflicts and user_store is not None:
         busy_intervals = [
             (datetime.fromisoformat(entry["starts_at"]).timestamp(),
-             datetime.fromisoformat(entry["ends_at"]).timestamp())
+             datetime.fromisoformat(entry["ends_at"]).timestamp(),
+             entry.get("event_id"))
             for entry in user_store.list_calendar_entries()
         ]
 
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
+        # "Not for me" hides the whole event (every date with the same title and host).
+        hidden = set()
+        dismissed = list(user_store.dismissal_counts()) if user_store else []
+        if dismissed:
+            marks = ",".join("?" * len(dismissed))
+            hidden = {event_signature(row["title"], row["organizer"]) for row in db.execute(
+                f"SELECT title, organizer FROM events WHERE event_id IN ({marks})", dismissed)}
         has_enrichment = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_enrichment'"
         ).fetchone()
@@ -566,6 +605,8 @@ def search_events(
                 setting = proposed.get("setting") or setting
             event["resolved_attendance_mode"] = mode
             event["setting"] = None if mode == "online" else setting
+            if hidden and event_signature(event["title"], event.get("organizer")) in hidden:
+                continue
             if not static_fields_match(event, filters, unknown):
                 continue
 
@@ -575,7 +616,9 @@ def search_events(
                     unknown["calendar_conflict"] += 1
                     continue
                 start, end = (value.timestamp() for value in interval)
-                if any(busy_start < end and busy_end > start for busy_start, busy_end in busy_intervals):
+                # An event already on the calendar does not conflict with itself.
+                if any(busy_start < end and busy_end > start and busy_event != event["event_id"]
+                       for busy_start, busy_end, busy_event in busy_intervals):
                     continue
 
             if verify_source is not None:
@@ -701,11 +744,32 @@ def search_events(
             return event
 
         by_id = {event["event_id"]: event for event in candidates}
-        counts = user_store.dismissal_counts() if user_store else {}
+        liked_organizers, liked_types = set(), set()
+        liked = user_store.liked_event_ids() if user_store and hasattr(user_store, "liked_event_ids") else []
+        if liked:
+            marks = ",".join("?" * len(liked))
+            for row in db.execute(f"SELECT organizer, event_type FROM events WHERE event_id IN ({marks})", liked):
+                if row["organizer"]:
+                    liked_organizers.add(row["organizer"].casefold())
+                if row["event_type"] and row["event_type"] not in GENERAL_TYPES:
+                    liked_types.add(row["event_type"].casefold())
+        relevance = [group.get("score", 0) for group in ranked]
+        spread = (max(relevance) - min(relevance)) if len(relevance) > 1 else abs(relevance[0]) if relevance else 0
+        unit = spread if spread > 0 else 1e-6
+
+        def bonus(event_id):
+            event = by_id.get(event_id) or {}
+            value = 0.0
+            if soft_borough and event.get("borough") == soft_borough:
+                value += SOFT_BOROUGH_BOOST
+            if (event.get("organizer") or "").casefold() in liked_organizers:
+                value += LIKED_ORGANIZER_BOOST
+            elif (event.get("event_type") or "").casefold() in liked_types:
+                value += LIKED_TYPE_BOOST
+            return value * unit
 
         def adjusted(group, event_id):
-            count = counts.get(event_id, 0)
-            return group.get("score", 0) - (0.5 * 2 ** min(count - 1, 3) if count else 0)
+            return group.get("score", 0) + bonus(event_id)
 
         def ceiling(group):
             options = group.get("occurrences") or [group]

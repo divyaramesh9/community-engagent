@@ -480,6 +480,8 @@
   .slotinfo .textbtn { margin-left: auto; }
   .slot .msg { font-size: 13px; color: var(--err); }
   .slot.dismissed { opacity: .5; }
+  .ecard.is-hidden { opacity: .6; }
+  .ecard.is-hidden .slot.dismissed { opacity: 1; }
   .slot.dismissed .timebtn { text-decoration: line-through; }
   .wx { display: inline-block; font: 500 12px/1.2 var(--sans); color: var(--ink-2); background: var(--sunken); border-radius: var(--r-tag); padding: 4px 8px; }
 
@@ -861,6 +863,7 @@
   .daily-tickets:not(:has(.tk.open)) { align-items: stretch; }
   .daily-tickets .tk .saved-main { align-self: center; }
   .daily-tickets .tk { cursor: pointer; }
+  .tk-meta { display: block; color: var(--muted); font-size: 12.5px; }
   .daily-tickets .tk:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
   .tk-times { display: grid; gap: 8px; margin: 12px 0 14px; padding-top: 12px; border-top: 1px solid var(--line); }
   .tk-times[hidden] { display: none; }
@@ -903,8 +906,6 @@
   .picks-btn .daily-left { align-self: center; margin: 0 14px 0 -4px; background: oklch(0.55 0.17 28); }
   @media (prefers-reduced-motion: reduce) { .picks-btn, .picks-btn .pk-stub svg { transition: none; } }
   .resultscol:has(> .picks-btn:not([hidden])) .rhead { padding-right: 190px; }
-                  text-align: left; cursor: pointer; border: 0; color: #fff; background: oklch(0.48 0.13 var(--h, 250));
-                  box-shadow: 0 1px 2px oklch(0.3 0.02 260 / .08), 0 8px 20px -8px oklch(0.3 0.1 var(--h, 250) / .5); transition: transform .15s, background .15s; }
   .cal-shell { position: relative; background: var(--surface); border-radius: 0; padding: 24px 26px 18px; max-height: calc(100vh - 40px); overflow: auto; }
   .cal-head { display: flex; justify-content: space-between; align-items: baseline; }
   .cal-head h2 { font: 600 28px/1.2 var(--serif); margin: 0; letter-spacing: -.015em; }
@@ -1812,11 +1813,6 @@ function ensureChat(id, title) {
   return chat;
 }
 function renderChatList() {
-  const home = $('homeChats');
-  if (!home) return;
-  home.replaceChildren(...[...chats.values()].map(chat => el('button', {class: 'homechat' + (chat.id === currentId ? ' active' : ''),
-    text: chat.title || 'New chat', onclick: () => showChat(chat.id)})));
-  if (!chats.size) home.append(el('p', {class: 'muted', text: 'No chats yet.'}));
   const box = $('chatlist');
   box.textContent = '';
   for (const chat of chats.values()) {
@@ -1830,6 +1826,9 @@ async function loadChats(useRaw, stay) {
   const query = '/api/chats?' + new URLSearchParams({session_id: sid});
   const data = await (useRaw ? raw(query) : api(query));
   const list = data.chats || [];
+  const live = new Set(list.map(item => item.chat_id));
+  for (const store of [chatTitles, recQueries]) for (const id of Object.keys(store)) if (!live.has(id)) delete store[id];
+  try { localStorage.setItem('cea_titles', JSON.stringify(chatTitles)); localStorage.setItem('cea_recq', JSON.stringify(recQueries)); } catch (_) {}
   for (const item of list) ensureChat(item.chat_id, item.title);
   if (!chats.has(currentId) && list.length) currentId = list[0].chat_id;
   if (currentId) await showChat(currentId, useRaw, stay);
@@ -1856,7 +1855,7 @@ async function showChat(id, useRaw, stay) {
         notice(chat, 'Welcome back! Earlier results can’t be reopened after a refresh, so just search again ' +
           'to see them.');
       } else welcome(chat);
-      recommend(chat);  // fresh picks for the results panel and Home
+      recommend(chat);  // fresh picks for the results panel, Profile and Today's picks
     } catch (error) {
       if (!error.sessionLost) { welcome(chat); recommend(chat); }
     }
@@ -2022,7 +2021,8 @@ function travelSummary(t) {
   if (!t || typeof t !== 'object') return null;
   if (t.status === 'ok') {
     if (!isNum(t.duration_minutes)) return {text: 'Travel time unknown', known: false};
-    const timing = {depart_now: 'leaving now', requested_departure: 'at your departure time'}[t.timing];
+    const timing = {depart_now: 'leaving now', requested_departure: 'at your departure time',
+                    requested_arrival: 'to arrive on time'}[t.timing];
     return {text: 'About ' + Math.round(t.duration_minutes) + ' min' + (t.method ? ' by ' + t.method : '') +
                   (timing ? ', ' + timing : ''), known: true};
   }
@@ -2031,6 +2031,7 @@ function travelSummary(t) {
     destination_unavailable: 'Destination too vague for a route', location_unavailable: 'Location unavailable',
     time_unavailable: 'Time unknown', no_route: 'No route found', timeout: 'Travel check timed out',
     invalid_arguments: 'Travel estimate unavailable',
+    inputs_missing: 'Needs a starting point and a way to travel', invalid_departure: 'That departure time can’t be used',
     provider_error: t.error_code === 'missing_key' ? 'Travel not set up' : 'Travel estimate unavailable',
   };
   return {text: labels[t.status] || 'Travel estimate unavailable', known: false};
@@ -2823,13 +2824,16 @@ function scene(subject, align, tone) {
 
 /** The event's own picture (photo, venue or host logo) when the server has one, else its drawing. */
 const MEDIA_URL = /^\/media\/(places|logos|events)\/[a-z0-9][a-z0-9-]*\.(jpg|png|webp|gif|svg)$/;
-function eventArt(card, subject, tone) {
+function eventArt(card, subject, tone, linkCredit) {
   const image = card && card.image;
   if (!image || !MEDIA_URL.test(String(image.url || ''))) return scene(subject, null, tone);
   const kind = ['photo', 'place', 'logo'].includes(image.kind) ? image.kind : 'photo';
   const box = el('div', {class: 'scene pic pic-' + kind, 'data-tone': tone});
   if (kind === 'logo' && /^#[0-9a-f]{3,8}$/i.test(image.background || '')) box.style.background = image.background;
-  const credit = kind === 'place' && image.credit ? el('span', {class: 'pic-credit', text: image.credit, title: image.credit}) : null;
+  const creditUrl = linkCredit && safeUrl(image.credit_url) ? image.credit_url : null;
+  const credit = kind === 'place' && image.credit ? (creditUrl
+    ? el('a', {class: 'pic-credit', href: creditUrl, target: '_blank', rel: 'noopener noreferrer', text: image.credit, title: 'Photo source and licence'})
+    : el('span', {class: 'pic-credit', text: image.credit, title: image.credit})) : null;
   const pic = el('img', {src: image.url, alt: image.alt || '', loading: 'lazy', decoding: 'async'});
   // A picture that fails to load turns back into the drawing, keeping anything placed on top of it.
   pic.addEventListener('error', () => {
@@ -2885,18 +2889,25 @@ function toggleSaved(info, quiet) {
   if (bookmarks.some(b => b.key === key)) bookmarks = bookmarks.filter(b => b.key !== key);
   else {
     const first = info.rows[0] || info.card;
-    bookmarks.unshift({key, title: String(info.card.title || 'Community event'), organizer: info.card.organizer ? String(info.card.organizer) : '',
+    bookmarks.unshift({key, event_id: Number.isInteger(first.event_id) ? first.event_id : null,
+      title: String(info.card.title || 'Community event'), organizer: info.card.organizer ? String(info.card.organizer) : '',
       place: placeOf(first, info.card), tone: info.tone, scene: info.scene,
       dates: info.rows.map(r => ({start_date: r.start_date || null, start_time: r.start_time || null, end_time: r.end_time || null}))});
   }
   storeBookmarks();
   const nowSaved = !!bookmarks.find(b => b.key === key);
+  const liked = (info.rows.find(r => Number.isInteger(r.event_id)) || {}).event_id;
+  if (Number.isInteger(liked)) sendLike(liked, nowSaved);
   for (const btn of document.querySelectorAll('.savebtn[data-key="' + CSS.escape(key) + '"]')) {
     paintSave(btn, nowSaved);
     if (nowSaved) { sparkle(btn, info.tone, 10); boing(btn); }
   }
-  if (!quiet) toast(nowSaved ? 'Saved for later. Find it on Home.' : 'Removed from saved.');
+  if (!quiet) toast(nowSaved ? 'Saved for later. Find it on Profile.' : 'Removed from saved.');
   renderSaved();
+}
+/** A save tells the ranking you like this host and kind of event; unsaving takes that back. Best effort. */
+function sendLike(eventId, liked) {
+  post('/api/feedback', currentId || null, {event_id: eventId, reaction: liked ? 'like' : 'unlike'}).catch(() => {});
 }
 function bookmarkIcon(filled) {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -2932,11 +2943,13 @@ function renderSaved() {
   box.replaceChildren(...upcoming.map(b => {
     const next = b.dates.find(d => !d.start_date || d.start_date >= todayKey) || b.dates[0] || {};
     const when = shortWhen(next) + (b.dates.length > 1 ? ', and ' + (b.dates.length - 1) + ' more' : '');
-    const onCal = calendarEntries.find(e => e.event_id && normTitle(e.title) === b.key.split('|')[0] && isoNY(e.ends_at) >= todayKey);
+    const onCal = calendarEntries.find(e => e.event_id && normTitle(e.title) === b.key.split('|')[0] && isoNY(e.ends_at) >= todayKey &&
+      (!b.dates.length || b.dates.some(d => d.start_date === isoNY(e.starts_at))));
     const day = next.start_date ? new Date(next.start_date + 'T12:00:00') : null;
     const soon = countdown(next.start_date, todayKey);
     const remove = () => {
       bookmarks = bookmarks.filter(x => x.key !== b.key); storeBookmarks(); renderSaved();
+      if (Number.isInteger(b.event_id)) sendLike(b.event_id, false);
       for (const btn of document.querySelectorAll('.savebtn[data-key="' + CSS.escape(b.key) + '"]')) paintSave(btn, false);
     };
     return el('div', {class: 'saveditem', 'data-tone': b.tone},
@@ -2985,6 +2998,20 @@ function cardInfos(cards) {
     return info;
   });
   return assignScenes(groupInfos(flat));
+}
+/** With "skip events that overlap my calendar" on and Google Calendar connected, drop times that clash with a
+    Google event. The server only knows this app's calendar; Google events stay in the browser. */
+function googleClash(occ, card) {
+  if (!occ.start_date || !occ.start_time) return null;
+  const s = String(occ.start_time).slice(0, 5);
+  const e = occ.end_time ? String(occ.end_time).slice(0, 5) : String(Number(s.slice(0, 2)) + 1).padStart(2, '0') + s.slice(2);
+  return GCAL.events.find(g => !g.allDay && isoNY(g.starts_at) === occ.start_date && normTitle(g.title) !== normTitle(card.title) &&
+    s < nyClock(g.ends_at) && e > nyClock(g.starts_at)) || null;
+}
+function withoutGoogleClashes(infos) {
+  if (!savedPrefs.avoid_calendar_conflicts || !gcalConnected() || !GCAL.events.length) return infos;
+  return infos.map(info => Object.assign({}, info, {rows: info.rows.filter(occ => !googleClash(occ, info.card))}))
+    .filter(info => info.rows.length);
 }
 /** The same event listed on several dates (same title and host) shows as one card with one time per date.
     Backend numbers are kept on the card ("Events 3 & 4") and on each time ("Row 4"), so chat references still match. */
@@ -3083,7 +3110,7 @@ function ecard(chat, info) {
   const {card, rows} = info;
   const first = rows[0] || card;
   const root = el('article', {class: 'ecard', 'data-tone': info.tone, id: 'ev-' + chat.id + '-' + info.n, 'data-ns': info.ns.join(' '), 'data-key': groupKey(card)});
-  const thumb = eventArt(card, info.scene, info.tone);
+  const thumb = eventArt(card, info.scene, info.tone, true);
   thumb.classList.add('thumb');
   const first0 = rows[0] || card;
   thumb.append(el('span', {class: 'thumb-date', text: fmtDate(first0.start_date, {month: 'short', day: 'numeric'}) || 'Date TBA'}));
@@ -3170,16 +3197,18 @@ function slot(chat, occ, card, position, sameDay) {
     // One stable action_id per dismiss control: a user retry of the same click reuses it.
     const actionId = uuid();
     const dismissBtn = el('button', {class: 'textbtn', text: 'Not for me',
-      title: 'Hide this kind of thing lower in future searches.'});
+      title: 'Hide this event from your results and Today’s picks.'});
+    let hiddenNow = false;
     dismissBtn.onclick = async () => {
       say(''); dismissBtn.disabled = true;
       try {
-        await post('/api/feedback', chat.id, {event_id: id, reaction: 'dismiss', action_id: actionId});
-        dismissBtn.textContent = 'Hidden'; row.classList.add('dismissed');
+        await post('/api/feedback', chat.id, hiddenNow ? {event_id: id, reaction: 'undismiss'}
+                                                       : {event_id: id, reaction: 'dismiss', action_id: actionId});
+        hiddenNow = !hiddenNow;
+        markHidden(row.closest('.ecard') || row, card, hiddenNow, dismissBtn);
       } catch (error) {
-        dismissBtn.disabled = false;
-        if (!error.sessionLost) say('That didn’t save (' + error.message + '). Tap “Not for me” again to retry.');
-      }
+        if (!error.sessionLost) say('That didn’t save (' + error.message + '). Try again.');
+      } finally { dismissBtn.disabled = false; }
     };
     info.append(dismissBtn);
   } else {
@@ -3187,6 +3216,22 @@ function slot(chat, occ, card, position, sameDay) {
   }
   row.append(message);
   return row;
+}
+
+/** "Not for me" hides the whole event (every date) from later results and Today's picks; Undo brings it back. */
+function markHidden(root, card, hidden, button) {
+  root.classList.toggle('is-hidden', hidden);
+  for (const slot of root.querySelectorAll('.slot')) slot.classList.toggle('dismissed', hidden);
+  if (button) {
+    button.textContent = hidden ? 'Undo' : 'Not for me';
+    button.classList.toggle('undo-hide', hidden);
+    button.title = hidden ? 'Show this event again' : 'Hide this event from your results and Today’s picks.';
+  }
+  if (hidden && daily && daily.day === nyDay() && daily.cards.some(c => groupKey(c) === groupKey(card))) {
+    daily.done[groupKey(card)] = daily.done[groupKey(card)] || 'skip';
+    storeDaily(); paintDailyEntry();
+  }
+  if (hidden) toast('Hidden. It won’t show up in your results or Today’s picks.');
 }
 
 /* ---------- today's picks: a fresh set to swipe through once a day ---------- */
@@ -3213,39 +3258,67 @@ function rememberSeen(key) {
 }
 const dailyInfos = () => daily ? cardInfos(daily.cards) : [];
 const dailyLeft = () => dailyInfos().filter(info => !daily.done[groupKey(info.card)]).length;
-/** Pick today's set from the first recommendations of the day: upcoming events not swiped before and not already
-    saved, taking one of each kind of event in turn so the set is mixed. Fixed for the rest of the day. */
-function curateDaily(cards) {
-  if ((daily && daily.day === nyDay()) || !Array.isArray(cards) || !cards.length) return;
-  const today = nyDay(), seen = dailySeen();
+/** Pick today's set from the day's suggestions: upcoming events not swiped before and not saved, one of each kind
+    of event in turn so the set is mixed. When every suggestion has been swiped on an earlier day, the ones seen
+    longest ago come back. Fixed for the rest of the day, unless the profile changes (refresh): then the picks
+    already swiped stay and the rest are chosen again. An empty set still counts, so the button can say so. */
+let dailyRefresh = false;
+function curateDaily(cards, refresh) {
+  const today = nyDay();
+  if (!Array.isArray(cards) || ((daily && daily.day === today) && !refresh)) return;
+  const kept = refresh && daily && daily.day === today ? daily : null;
+  const keptCards = kept ? kept.cards.filter(card => kept.done[groupKey(card)]) : [];
+  const keptKeys = new Set(keptCards.map(groupKey));
+  const seen = dailySeen();
+  const all = withoutGoogleClashes(cardInfos(cards)).filter(info => !keptKeys.has(groupKey(info.card)) && !isSaved(info) &&
+    info.rows.some(r => !r.start_date || r.start_date >= today));
+  let pool = all.filter(info => !seen[groupKey(info.card)]);
+  if (!pool.length) pool = all.slice().sort((a, b) => String(seen[groupKey(a.card)]).localeCompare(String(seen[groupKey(b.card)])));
   const byTone = new Map();
-  for (const info of cardInfos(cards)) {
-    if (seen[groupKey(info.card)] || isSaved(info) || !info.rows.some(r => !r.start_date || r.start_date >= today)) continue;
+  for (const info of pool) {
     if (!byTone.has(info.tone)) byTone.set(info.tone, []);
     byTone.get(info.tone).push(info);
   }
+  const room = Math.max(0, DAILY_SIZE - keptCards.length);
   const order = [];
-  while (order.length < DAILY_SIZE && [...byTone.values()].some(list => list.length))
-    for (const list of byTone.values()) if (list.length && order.length < DAILY_SIZE) order.push(groupKey(list.shift().card));
-  if (!order.length) return;
-  const rank = key => order.indexOf(key);
-  daily = {day: today, done: {},
-    cards: cards.filter(card => card && rank(groupKey(card)) >= 0).sort((a, b) => rank(groupKey(a)) - rank(groupKey(b)))};
+  while (order.length < room && [...byTone.values()].some(list => list.length))
+    for (const list of byTone.values()) if (list.length && order.length < room) order.push(list.shift());
+  daily = {day: today, done: kept ? Object.fromEntries(Object.entries(kept.done).filter(([k]) => keptKeys.has(k))) : {},
+    cards: keptCards.concat(order.map(info => Object.assign({}, info.card,
+      {occurrences: info.card.occurrences || info.rows.length > 1 ? info.rows : info.card.occurrences})))};
   storeDaily();
   paintDailyEntry();
 }
+/** A new day while the page stays open: fetch fresh suggestions so today's set can be chosen. */
+function checkDailyDay() {
+  if (!daily || daily.day === nyDay()) return;
+  paintDailyEntry();
+  const chat = current();
+  if (chat && !chat.recBusy) { chat.recommended = false; recommend(chat); }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDailyDay(); });
+setInterval(checkDailyDay, 5 * 60 * 1000);
 function paintDailyEntry() {
   const fresh = daily && daily.day === nyDay();
   const left = fresh ? dailyLeft() : 0;
+  const none = fresh && !dailyInfos().length;
   for (const [btn, count] of [['openDaily', 'dailyLeft'], ['openDaily2', 'dailyLeft2']]) {
     $(btn).hidden = !fresh;
     $(count).textContent = left ? String(left) : '';
-    $(btn).title = left ? left + (left === 1 ? ' pick' : ' picks') + ' left today' : 'Go through today’s picks again';
+    $(btn).title = none ? 'Nothing new today' : left ? left + (left === 1 ? ' pick' : ' picks') + ' left today' : 'Go through today’s picks again';
   }
 }
 function openDaily() {
   if (!daily) return;
   const infos = dailyInfos();
+  if (!infos.length) {
+    $('dailyDate').textContent = new Date().toLocaleDateString('en-US', {timeZone: 'America/New_York', weekday: 'long', month: 'long', day: 'numeric'});
+    $('dailyDeck').replaceChildren(el('div', {class: 'daily-done'},
+      el('h3', {text: 'You’re all caught up'}),
+      el('p', {class: 'daily-sub', text: 'Nothing new matches your profile today. Ask in the chat for something specific, or widen your saved preferences.'})));
+    if (!$('dailyDialog').open) $('dailyDialog').showModal();
+    return;
+  }
   const start = infos.findIndex(info => !daily.done[groupKey(info.card)]);
   const kept = infos.filter(info => daily.done[groupKey(info.card)] === 'in').map(info => info.n);
   $('dailyDate').textContent = new Date().toLocaleDateString('en-US', {timeZone: 'America/New_York', weekday: 'long', month: 'long', day: 'numeric'});
@@ -3265,7 +3338,7 @@ function openDaily() {
   if (!dialog.open) dialog.showModal();
   dialog.querySelector('.deck').focus();
 }
-/** The end of today's picks: what was saved, as the same tickets Home uses for saved events. */
+/** The end of today's picks: what was saved, as the same tickets Profile uses for saved events. */
 function dailyDone(saved) {
   const box = el('div', {class: 'daily-done'},
     el('h3', {text: saved.length ? 'You saved ' + saved.length + (saved.length === 1 ? ' event' : ' events') : 'Nothing saved today'}),
@@ -3292,10 +3365,16 @@ function pickTicket(info) {
       action.onclick = async event => {
         event.stopPropagation();
         $('dailyDialog').close(); showView('chat'); showPane('chat');
-        await proposeAdd(current(), occ.event_id, toast);
+        if (!current()) await newChat();
+        // After a server restart the server no longer holds this pick: look the event up again instead.
+        await proposeAdd(current(), occ.event_id, toast, () => goToEvent(info.card.title, groupKey(info.card)));
       };
     } else action = el('span', {class: 'tk-none', text: 'No exact time listed'});
-    times.append(el('div', {class: 'tk-time'}, el('span', {text: whenText(occ)}), action));
+    const extra = [];
+    if (isNum(occ.travel_minutes) && occ.travel_minutes > 0) extra.push('about ' + Math.round(occ.travel_minutes) + ' min away');
+    const wx = weatherSummary(occ.weather);
+    if (wx && wx.known) extra.push(wx.text);
+    times.append(el('div', {class: 'tk-time'}, el('span', {}, whenText(occ), extra.length ? el('small', {class: 'tk-meta', text: extra.join(', ')}) : ''), action));
   }
   const ticket = el('div', {class: 'saveditem tk', 'data-tone': info.tone, role: 'button', tabindex: '0', 'aria-expanded': 'false'},
     el('div', {class: 'dateblk', 'aria-hidden': 'true'},
@@ -3564,8 +3643,8 @@ function panelLoading(chat) {
 }
 function renderPanel(chat, res, recommended, showAll) {
   if (recommended) {
-    chat.recInfos = cardInfos(res.events); chat.recRes = res;
-    curateDaily(res.events); paintDailyEntry(); renderHomePicks(); if (exploreWaiting) exploreOpened();
+    chat.recInfos = withoutGoogleClashes(cardInfos(res.events)); chat.recRes = res;
+    curateDaily(res.events, dailyRefresh); dailyRefresh = false; paintDailyEntry(); renderHomePicks(); if (exploreWaiting) exploreOpened();
     // Background picks feed Home and Today's picks. Explore shows them only when asked ("See all picks").
     if (!chat.wantRecs) {
       if (chat.panelKind !== 'search') panelIdle(chat);
@@ -3576,7 +3655,9 @@ function renderPanel(chat, res, recommended, showAll) {
   delete chat.panel.dataset.tone;
   chat.panelKind = recommended ? 'rec' : 'search';
   chat.lastRes = res;
-  let infos = cardInfos(res.events);
+  const allInfos = cardInfos(res.events);
+  let infos = withoutGoogleClashes(allInfos);
+  const clashes = allInfos.reduce((n, info) => n + info.rows.length, 0) - infos.reduce((n, info) => n + info.rows.length, 0);
   chat.lastInfos = infos;
   const day = !recommended && !showAll ? chat.dayFilter : null;
   const total = infos.length;
@@ -3604,9 +3685,13 @@ function renderPanel(chat, res, recommended, showAll) {
   }
   if (n) {
     parts.push(el('div', {class: 'cards'}, ...infos.map(info => ecard(chat, info))));
+  } else if (res.error) {
+    parts.push(el('div', {class: 'panel-empty'}, el('b', {text: 'That search didn’t finish'}), 'Nothing changed. Try again in a moment.'));
   } else if (!day) {
     parts.push(el('div', {class: 'panel-empty'}, el('b', {text: 'Nothing matched'}), 'Try a different day, borough or topic.'));
   }
+  if (clashes > 0) parts.push(el('p', {class: 'note', text: clashes + (clashes === 1 ? ' time was' : ' times were') +
+    ' left out because ' + (clashes === 1 ? 'it overlaps' : 'they overlap') + ' your Google Calendar.'}));
   const unverified = res.diagnostics && res.diagnostics.unverified_counts;
   if (unverified && typeof unverified === 'object') {
     const bits = Object.entries(unverified).filter(([, count]) => isNum(count) && count > 0)
@@ -3682,9 +3767,9 @@ function renderResponse(chat, res, opts) {
     }
     if (res.feedback && res.feedback.reaction === 'dismiss' && Number.isInteger(res.feedback.event_id)) {
       for (const row of document.querySelectorAll(`.slot[data-eid="${res.feedback.event_id}"]`)) {
-        row.classList.add('dismissed');
-        const hide = [...row.querySelectorAll('button')].find(b => b.textContent === 'Not for me');
-        if (hide) { hide.textContent = 'Hidden'; hide.disabled = true; }
+        const root = row.closest('.ecard') || row;
+        root.classList.add('is-hidden');
+        for (const slot of root.querySelectorAll('.slot')) slot.classList.add('dismissed');
       }
     }
   } catch (error) {
@@ -3706,35 +3791,27 @@ function revealPanelIfWide(chat) {
 
 /* ---------- automatic picks for a fresh chat ---------- */
 let savedPrefs = {};
+/** Suggestions from the saved profile. The server builds them outside every chat (/api/picks), so they never
+    replace a conversation's results, never pass through the chat interpreter, and leave out dismissed events. */
 async function recommend(chat) {
-  if (!chat || chat.recommended || chat.busy) return;
+  if (!chat || chat.recommended || chat.recBusy) return;
   chat.recommended = true;
-  const interests = Array.isArray(savedPrefs.interests) ? savedPrefs.interests.filter(Boolean) : [];
-  chat.recInterests = interests;
-  const query = pickTopics().join(', ');
-  recQueries[chat.id] = recList(chat.id).filter(q => q !== query).concat(query).slice(-12);
-  try { localStorage.setItem('cea_recq', JSON.stringify(recQueries)); } catch (_) {}
+  chat.recInterests = Array.isArray(savedPrefs.interests) ? savedPrefs.interests.filter(Boolean) : [];
   chat.recInfos = undefined; chat.recError = null;
-  if (chat.wantRecs) {
-    if (chat.pointer) { chat.pointer.disabled = true; chat.pointer.textContent = 'Earlier results (replaced)'; chat.pointer = null; }
-    panelLoading(chat);
-  }
-  chat.busy = true; updateComposer(); renderHomePicks();
+  if (chat.wantRecs) panelLoading(chat);
+  chat.recBusy = true; renderHomePicks();
   try {
-    const res = await post('/api/chat', chat.id, {message: query});
-    renderResponse(chat, res, {recommended: true});
-    if (!chat.recInfos) { chat.recInfos = []; if (chat.panelKind !== 'search') panelIdle(chat); }
+    const res = await post('/api/picks', chat.id, {});
+    if (res && res.error) throw new Error(res.message || 'Picks didn’t load');
+    renderPanel(chat, res || {events: []}, true);
+    chat.debug = chat.debug || {applied: res.applied, trace: res.trace};
   } catch (error) {
     chat.recError = error.sessionLost ? null : error.message;
-    if (!error.sessionLost) panelIdle(chat);
+    chat.recInfos = chat.recInfos || [];
+    if (!error.sessionLost && chat.panelKind !== 'search') panelIdle(chat);
   } finally {
-    chat.busy = false; updateComposer(); renderHomePicks();
+    chat.recBusy = false; renderHomePicks();
   }
-}
-/** Topics for the automatic picks: the profile's interests, then a broad mix. */
-function pickTopics() {
-  const interests = Array.isArray(savedPrefs.interests) ? savedPrefs.interests.filter(Boolean) : [];
-  return [...interests, 'volunteer opportunities', 'community meetings', 'workshops'];
 }
 
 /* ---------- sending ---------- */
@@ -3774,8 +3851,10 @@ async function send(text, chat, opts) {
   try {
     const res = await post('/api/chat', chat.id, {message: text});
     pending.remove();
+    const openPreview = chat.preview;
     renderResponse(chat, res);
     reply = res;
+    if (openPreview && chat.preview === openPreview && !(res.proposal && res.proposal.preview_id)) stillPending(chat, openPreview);
   } catch (error) {
     pending.remove();
     chat.dayFilter = null;
@@ -3854,13 +3933,15 @@ async function proposeRemove(entry) {
     if (!error.sessionLost) toast('Could not prepare the removal: ' + error.message);
   }
 }
-async function proposeAdd(chat, eventId, say) {
+async function proposeAdd(chat, eventId, say, fallback) {
   try {
     const res = await post('/api/calendar/propose_add', chat.id, {event_id: eventId});
     closeRelaxation(chat);
     renderResponse(chat, res);
   } catch (error) {
-    if (!error.sessionLost) say('Could not prepare a calendar preview: ' + error.message);
+    if (error.sessionLost) { if (fallback) fallback(); return; }
+    if (fallback && error.status === 400) { fallback(); return; }
+    say('Could not prepare a calendar preview: ' + error.message);
   }
 }
 function mutationPart(title, obj, showHead) {
@@ -3876,6 +3957,13 @@ function mutationPart(title, obj, showHead) {
   line('Source', link(obj.source_url, null) || 'none');
   frag.append(list);
   return frag;
+}
+/** Ask the server whether a preview can still be confirmed; retire it if not. */
+async function stillPending(chat, record) {
+  try { await getq('/api/calendar/preview', chat.id, {preview_id: record.previewId}); }
+  catch (error) {
+    if ((error.status === 404 || error.status === 410) && chat.preview === record) retirePreview(chat, 'No longer pending. Your calendar is unchanged.');
+  }
 }
 function retirePreview(chat, text) {
   const old = chat.preview;
@@ -3916,7 +4004,7 @@ async function showPreview(chat, turn, proposal) {
   const confirmBtn = el('button', {class: 'btn solid', text: p.action === 'remove' ? 'Confirm removal' : 'Confirm'});
   const cancelBtn = el('button', {class: 'btn', text: 'Cancel'});
   const buttons = [confirmBtn, cancelBtn];
-  const record = {root, status, buttons};
+  const record = {root, status, buttons, previewId};
   chat.preview = record;
   const finish = (cls, text) => {
     if (chat.preview === record) chat.preview = null;
@@ -3934,6 +4022,8 @@ async function showPreview(chat, turn, proposal) {
                     updated: 'Calendar entry updated.', removed: 'Removed from your calendar.'}[res.status];
       finish('ok', done || 'Calendar change saved.');
       if (res.status === 'added') { celebrate(status); gcalAfterAdd(p.after, status); }
+      else if (res.status === 'removed') gcalAfterChange('remove', p.before, null, status);
+      else if (res.status === 'edited' || res.status === 'updated') gcalAfterChange('edit', p.before, p.after, status);
       if (Array.isArray(res.entries)) { calendarEntries = res.entries; renderCalendar(); }
       else loadCalendar();
     } catch (error) {
@@ -4118,6 +4208,11 @@ function renderDayView() {
       const twin = calendarEntries.find(o => o !== e && o.entry_id < e.entry_id && normTitle(o.title) === normTitle(e.title) &&
         o.starts_at === e.starts_at && o.ends_at === e.ends_at);
       if (twin) card.append(el('div', {class: 'plan-dup', text: 'This is a second copy of the same event.'}));
+      if (!twin && new Date(e.ends_at).getTime() > Date.now()) acts.append(el('button', {class: 'textbtn', text: 'Change time', onclick: () => {
+        $('calDialog').close(); showView('chat'); showPane('chat');
+        $('input').value = 'Move “' + (e.title || 'my event') + '” on ' + longDay(isoNY(e.starts_at)) + ' to ';
+        autosize(); $('input').focus();
+      }}));
       acts.append(el('button', {class: 'textbtn', text: twin ? 'Remove the extra copy' : 'Remove', onclick: () => proposeRemove(e)}));
     }
     if (acts.childNodes.length) card.append(acts);
@@ -4165,7 +4260,7 @@ if ($('seeAllPicks')) $('seeAllPicks').onclick = () => {
   if (!chat || chat.panelKind === 'rec') return;
   chat.wantRecs = true;
   if (chat.recRes) renderPanel(chat, chat.recRes, true);
-  else if (!chat.busy) { chat.recommended = false; recommend(chat); }
+  else { chat.recommended = false; recommend(chat); }
 };
 
 /* ================= home ================= */
@@ -4454,7 +4549,8 @@ function tripLabel() {
   const noStart = !(draft && draft.origin.trim());
   $('pTrip').disabled = noStart;
   $('pTrip').closest('.field').classList.toggle('off', noStart);
-  $('pTripOut').textContent = noStart ? 'Set a starting point first' : v >= TRIP_MAX ? 'No limit' : v + ' min';
+  $('pTripOut').textContent = noStart ? 'Set a starting point first' : v >= TRIP_MAX ? 'No limit' :
+    v + ' min' + (draft && !draft.transport ? ' by transit' : '');
   $('pTrip').style.setProperty('--pct', ((v - 10) / (TRIP_MAX - 10) * 100) + '%');
 }
 function updateSaveBar() {
@@ -4528,8 +4624,8 @@ function prefBody(d) {
   else clears.push('borough', 'borough_enforcement');
   if (d.origin.trim()) updates.origin = d.origin.trim(); else clears.push('origin');
   if (d.transport) updates.transport_mode = d.transport; else clears.push('transport_mode');
-  // A trip limit needs a starting point; without one the backend would stop every search to ask for it.
-  if (d.travel != null && d.origin.trim()) updates.max_travel_minutes = d.travel; else clears.push('max_travel_minutes');
+  // Kept even without a starting point (it may have been set in the chat); searches only apply it once there is one.
+  if (d.travel != null) updates.max_travel_minutes = d.travel; else clears.push('max_travel_minutes');
   if (d.avoid) updates.avoid_calendar_conflicts = true; else clears.push('avoid_calendar_conflicts');
   if (d.when) updates.availability = d.when; else clears.push('availability');
   if (d.attend) updates.attendance_mode = d.attend; else clears.push('attendance_mode');
@@ -4541,7 +4637,9 @@ async function savePrefs(d) {
   draft = null;
   prefFill(res.preferences || {});
   const chat = current();
-  if (chat && !chat.busy) { chat.recommended = false; recommend(chat); }
+  // Today's set is rebuilt from the new profile; picks already swiped stay as they were.
+  dailyRefresh = true;
+  if (chat) { chat.recommended = false; recommend(chat); }
   return res;
 }
 $('prefs').onsubmit = async event => {
@@ -4603,7 +4701,7 @@ function renderTiles() {
   const tile = (hue, icon, label, value, sub, extra) => el('div', {class: 'stile', style: '--th: ' + hue},
     el('span', {class: 'st-k', text: label}), el('span', {class: 'st-v'}, ...value), sIcon(icon, 'st-ic'),
     sub ? el('span', {class: 'st-sub', text: sub}) : '', extra || '');
-  const upcomingCal = calendarEntries.filter(e => String(e.starts_at || '').slice(0, 10) >= todayKey).length;
+  const upcomingCal = calendarEntries.filter(e => isoNY(e.starts_at) >= todayKey).length;
   const saved = bookmarks.filter(b => !b.dates.length || b.dates.some(d => !d.start_date || d.start_date >= todayKey)).length;
   $('sTiles').replaceChildren(
     tile(fresh != null && fresh === src.length ? 150 : 28, 'sources', 'Sources up to date',
@@ -4679,7 +4777,7 @@ async function loadFreshness() {
   try {
     const data = await getq('/api/freshness');
     box.textContent = '';
-    if (data.error) { box.textContent = 'Freshness unavailable: ' + data.error; statusIssues.sources = []; paintOverall(); return; }
+    if (data.error) { box.textContent = data.error === 'catalog_missing' ? 'The event catalog hasn’t been built yet.' : 'Source freshness couldn’t be read.'; statusIssues.sources = []; paintOverall(); return; }
     const sources = Array.isArray(data.sources) ? data.sources : [];
     const stale = sources.filter(src => src.stale_over_24h).length;
     statusIssues.sources = [stale ? stale + (stale === 1 ? ' source stale' : ' sources stale') : null,
@@ -4782,7 +4880,7 @@ async function gcalLoad() {
       timeMax: new Date(Date.now() + 180 * 86400000).toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '250'});
     const data = await gfetch(GCAL_EVENTS + '?' + q);
     GCAL.events = (data.items || []).filter(i => i.status !== 'cancelled' && i.start).map(i => ({
-      google: true, title: String(i.summary || 'Busy'), location: i.location ? String(i.location) : '', link: i.htmlLink || '',
+      google: true, id: String(i.id || ''), title: String(i.summary || 'Busy'), location: i.location ? String(i.location) : '', link: i.htmlLink || '',
       allDay: !i.start.dateTime, starts_at: i.start.dateTime || i.start.date,
       ends_at: (i.end && (i.end.dateTime || i.end.date)) || i.start.dateTime || i.start.date}));
     GCAL.error = '';
@@ -4794,6 +4892,23 @@ function gcalInsert(entry) {
     summary: entry.title || 'Community event', location: entry.location || undefined,
     description: safeUrl(entry.source_url) ? 'Details: ' + entry.source_url : undefined,
     start: {dateTime: entry.starts_at}, end: {dateTime: entry.ends_at}})});
+}
+/** The Google copy of an app entry (same title, same start), if this page made or found one. */
+function googleTwin(entry) {
+  return entry ? GCAL.events.find(g => g.id && normTitle(g.title) === normTitle(entry.title) &&
+    Math.abs(new Date(g.starts_at) - new Date(entry.starts_at)) < 60000) || null : null;
+}
+/** After a confirmed removal or edit: change the Google copy the same way (connected + switched on). */
+function gcalAfterChange(action, before, after, status) {
+  if (!gcalConnected() || !GCAL.mirror) return;
+  const twin = googleTwin(before);
+  if (!twin) return;
+  const url = GCAL_EVENTS + '/' + encodeURIComponent(twin.id);
+  const job = action === 'remove' ? gfetch(url, {method: 'DELETE'})
+    : gfetch(url, {method: 'PATCH', body: JSON.stringify({summary: after.title || twin.title, location: after.location || undefined,
+        start: {dateTime: after.starts_at}, end: {dateTime: after.ends_at}})});
+  job.then(() => { status.append(el('div', {class: 'flag ok', text: action === 'remove' ? 'Also removed from your Google Calendar.' : 'Also changed in your Google Calendar.'})); gcalLoad(); })
+    .catch(error => status.append(el('div', {class: 'flag err', text: 'Google Calendar not updated: ' + error.message})));
 }
 /** Google's own "create event" page, prefilled. Works without any setup; the person saves it there. */
 function gcalTemplate(e) {
@@ -4835,7 +4950,7 @@ function renderGcalBox() {
       const mirror = el('input', {type: 'checkbox'});
       mirror.checked = GCAL.mirror;
       mirror.onchange = () => { GCAL.mirror = mirror.checked; try { localStorage.setItem('cea_gmirror', mirror.checked ? 'on' : 'off'); } catch (_) {} };
-      parts.push(el('label', {class: 'switch'}, mirror, el('span', {class: 'track', 'aria-hidden': 'true'}), el('span', {text: 'Copy events I confirm to Google Calendar'})),
+      parts.push(el('label', {class: 'switch'}, mirror, el('span', {class: 'track', 'aria-hidden': 'true'}), el('span', {text: 'Copy calendar changes I confirm to Google Calendar'})),
         el('p', {class: 'muted', text: GCAL.events.length + ' Google events show in your calendar here.'}),
         el('button', {class: 'textbtn', type: 'button', text: 'Disconnect', onclick: gcalDisconnect}));
     }

@@ -66,6 +66,21 @@ __all__ = [
 ]
 
 
+# Today's picks: up to five saved interests, each ranked on its own, plus a broad civic mix.
+PICKS_LIMIT = 24
+PICKS_MAX_INTERESTS = 5
+PICKS_BROAD_TOPICS = ("volunteer opportunities", "community meetings", "workshops")
+DEFAULT_TRAVEL_METHOD = "public transit"
+# Saved filters an empty search may offer to drop, most limiting first.
+SAVED_FILTER_LABELS = (
+    (("boroughs",), "borough"),
+    (("attendance_mode",), "online or in-person choice"),
+    (("weekdays", "start_time_from", "start_time_to"), "free-time window"),
+    (("max_travel_minutes",), "travel-time limit"),
+    (("avoid_calendar_conflicts",), "rule to skip calendar overlaps"),
+)
+
+
 class InterpreterUnavailable(RuntimeError):
     """The configured interpreter could not produce a response."""
 
@@ -594,6 +609,15 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 filters.pop(name, None)
         filters.update(session.filters)
         travel = {**travel, **session.travel}
+        # A saved travel limit (not one asked for in this conversation) must never
+        # stall every search: without a starting point it cannot apply, and without
+        # a saved way to travel it assumes public transit.
+        if (filters.get("max_travel_minutes") is not None
+                and "max_travel_minutes" not in session.filters):
+            if not travel.get("origin"):
+                filters.pop("max_travel_minutes")
+            elif not travel.get("method"):
+                travel["method"] = DEFAULT_TRAVEL_METHOD
         query = session.query or interests or ""
 
         # A saved flexible borough is passed as topical ranking context, not
@@ -742,6 +766,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             self._stash_superseded_occurrences(session)
         session.last_occurrences = flatten_occurrences(cards)
         offer = _relaxation_offer(filters, result)
+        if offer is None and not result.get("events"):
+            offer = self._saved_filter_offer(session, filters)
         display_query = query
         if soft_borough and query.endswith(f" in {soft_borough}"):
             display_query = query[: -len(f" in {soft_borough}")]
@@ -996,13 +1022,85 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             return self._reply(
                 "No problem — I'll keep your original requirements.",
                 trace=trace)
-        # Only the exact updates proposed earlier are applied.
+        # Only the exact updates proposed earlier are applied. A removed filter
+        # stays off for this conversation even when it came from a saved
+        # preference; the saved preference itself is left unchanged.
         for name, value in pending["updates"].items():
             if value is None:
                 session.filters.pop(name, None)
+                session.disabled_defaults.add(name)
             else:
                 session.filters[name] = value
         return self._search(session, trace)
+
+    def _saved_filter_offer(self, session, filters):
+        """When saved preferences leave a search empty, offer to drop one for now.
+
+        The most limiting saved filter is named first; the offer only ever
+        removes it for this conversation, never from the saved profile.
+        """
+        sources = self._filter_sources(session, filters)
+        saved = {name for name, meta in sources.items() if meta["source"] == "saved_preference"}
+        for names, label in SAVED_FILTER_LABELS:
+            hit = [name for name in names if name in saved]
+            if hit:
+                return {"updates": {name: None for name in hit}, "diagnostic": None,
+                        "question": f"Nothing matched with your saved {label}. Search without "
+                                    "it this time? Your saved preferences stay as they are."}
+        return None
+
+    def recommend_picks(self, *, limit=PICKS_LIMIT):
+        """Suggestions built straight from the saved profile, for Today's picks.
+
+        This never goes through the interpreter, so an interest such as
+        "climate change" or "online voting" is only ever a topic, and it never
+        touches any conversation's state. Each interest is ranked as its own
+        topic alongside a broad civic mix; events the person dismissed are left out.
+        """
+        trace = {"tool_calls": [], "model_calls": 0, "workflow": "picks"}
+        prefs = self._preferences()
+        interests = []
+        for item in prefs.get("interests") or []:
+            if isinstance(item, str):
+                topic = " ".join(item.replace(",", " ").split())
+                if topic and topic.casefold() not in {t.casefold() for t in interests}:
+                    interests.append(topic)
+        topics = interests[:PICKS_MAX_INTERESTS]
+        topics += [t for t in PICKS_BROAD_TOPICS if t.casefold() not in {x.casefold() for x in topics}]
+        session = Session(query=", ".join(topics))
+        query, filters, travel, soft_borough = self._effective(session)
+        applied = {"query": query, "filters": json.loads(json.dumps(filters)),
+                   "filter_sources": self._filter_sources(session, filters),
+                   "origin": "[redacted]" if travel.get("origin") else None,
+                   "origin_configured": bool(travel.get("origin")),
+                   "method": travel.get("method"), "soft_preferences": [],
+                   "heading": "Picked for you"}
+        try:
+            result = self._run_tool(
+                "search_events",
+                lambda: self.search_tools.search_events(
+                    query, filters=dict(filters), origin=travel.get("origin"),
+                    method=travel.get("method"), limit=limit),
+                trace)
+        except Exception:
+            return self._reply("Today's picks couldn't load right now.", trace=trace,
+                               error=True, applied=applied)
+        try:
+            dismissed = set(self.store.dismissal_counts())
+        except Exception:
+            dismissed = set()
+        cards = []
+        for card in (event_card(event) for event in result.get("events") or []):
+            options = [option for option in (card["occurrences"] or [card])
+                       if option.get("event_id") not in dismissed]
+            if not options:
+                continue
+            if card["occurrences"]:
+                card = dict(card, occurrences=options, occurrence_count=len(options))
+            cards.append(card)
+        message = (f"{len(cards)} picks for you." if cards else
+                   "Nothing new matches your saved preferences right now.")
+        return self._reply(message, trace=trace, applied=applied, events=cards)
 
     def _result_message(self, query, filters, result, offer, soft_borough=None):
         events = result.get("events") or []

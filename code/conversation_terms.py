@@ -55,6 +55,21 @@ def normalize_transport(value):
     return normalized if normalized in TRAVEL_METHODS else None
 
 
+# Words such as "change", "update" or "remove" are also everyday topic words
+# ("climate change events", "trash removal volunteering"). Only these forms
+# unmistakably address the app's memory, so only they may save or forget anything.
+CLEAR_MEMORY_PATTERN = re.compile(
+    r"\b(?:remember|forget)\b|\bpreferences?\b|\bsettings?\b|\bdefaults?\b|"
+    r"\bkeep in mind\b|\bfor future searches\b|\bfrom now on\b|\bmy usual\b|"
+    r"\b(?:save|update|change|store|note|log|clear|remove)\s+(?:my|that|this|it)\b|"
+    r"\bi(?:\s+would)?\s+(?:usually|normally|generally|typically)\b|\bi tend to\b", re.I)
+
+
 def is_explicit_preference_request(text):
     """True only for explicit persistent-memory/settings wording."""
     return bool(EXPLICIT_PREFERENCE_PATTERN.search(text))
+
+
+def is_clear_memory_request(text):
+    """True when the wording unmistakably asks to save, change or forget a setting."""
+    return bool(CLEAR_MEMORY_PATTERN.search(text))

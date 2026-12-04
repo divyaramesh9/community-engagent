@@ -9,7 +9,7 @@ from datetime import date, timedelta
 import re
 
 from conversation_terms import (BOROUGHS, DAY_NAMES,
-                                is_explicit_preference_request,
+                                is_clear_memory_request, is_explicit_preference_request,
                                 normalize_transport)
 
 WEEKDAYS = DAY_NAMES
@@ -449,7 +449,8 @@ class RuleInterpreter:
 
     def _preference_intent(self, text, lower):
         """Recognize only explicit persistent-preference wording."""
-        if not is_explicit_preference_request(text):
+        if not is_explicit_preference_request(text) or not is_clear_memory_request(text):
+            # "climate change events" or "trash removal" are searches, not settings.
             return None
 
         def done(updates=None, clears=None):
