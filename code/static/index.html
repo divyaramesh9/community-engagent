@@ -876,6 +876,29 @@
   .daily-left { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 8px; border-radius: 9px;
                 background: oklch(0.6 0.16 28); color: #fff; font: 600 11px/1 var(--serif); }
   .daily-left:empty { display: none; }
+  /* Today's picks: a small sun-yellow button pinned to the top right of the results box. */
+  .resultscol { position: relative; }
+  /* Shaped like a small admission ticket: notched sides, a perforated stub with a sun, sunrise colours. */
+  .resultscol > .picks-btn { position: absolute; top: 16px; right: 20px; z-index: 3; display: inline-flex; align-items: stretch;
+    height: 38px; padding: 0; border: 0; cursor: pointer; color: oklch(0.3 0.08 50); font: 600 14.5px/1 var(--serif);
+    background: linear-gradient(100deg, oklch(0.93 0.1 88), oklch(0.88 0.12 70) 70%, oklch(0.84 0.13 55));
+    -webkit-mask: radial-gradient(circle 6px at 0 50%, #0000 96%, #000) left / 51% 100% no-repeat,
+                  radial-gradient(circle 6px at 100% 50%, #0000 96%, #000) right / 51% 100% no-repeat;
+            mask: radial-gradient(circle 6px at 0 50%, #0000 96%, #000) left / 51% 100% no-repeat,
+                  radial-gradient(circle 6px at 100% 50%, #0000 96%, #000) right / 51% 100% no-repeat;
+    filter: drop-shadow(0 3px 6px oklch(0.5 0.12 55 / .28));
+    transition: transform .2s cubic-bezier(.2,.8,.3,1.4), filter .2s; }
+  .resultscol > .picks-btn:hover { transform: translateY(-2px) rotate(-1.5deg); filter: drop-shadow(0 6px 10px oklch(0.5 0.12 55 / .35)); }
+  .resultscol > .picks-btn:focus-visible { outline: 2px solid oklch(0.45 0.13 50); outline-offset: 3px; }
+  .picks-btn .pk-stub { display: grid; place-items: center; width: 40px; border-right: 2px dashed oklch(0.55 0.12 60 / .45);
+                        background: oklch(0.8 0.14 60 / .35); }
+  .picks-btn .pk-stub svg { width: 20px; height: 20px; fill: oklch(0.95 0.12 90); stroke: oklch(0.5 0.15 45); stroke-width: 1.7;
+                            stroke-linecap: round; transition: transform .6s cubic-bezier(.2,.8,.3,1); }
+  .resultscol > .picks-btn:hover .pk-stub svg { transform: rotate(90deg) scale(1.08); }
+  .picks-btn .pk-label { display: flex; align-items: center; padding: 0 12px 0 11px; white-space: nowrap; }
+  .picks-btn .daily-left { align-self: center; margin: 0 14px 0 -4px; background: oklch(0.55 0.17 28); }
+  @media (prefers-reduced-motion: reduce) { .resultscol > .picks-btn, .picks-btn .pk-stub svg { transition: none; } }
+  .resultscol:has(> .picks-btn:not([hidden])) .rhead { padding-right: 190px; }
                   text-align: left; cursor: pointer; border: 0; color: #fff; background: oklch(0.48 0.13 var(--h, 250));
                   box-shadow: 0 1px 2px oklch(0.3 0.02 260 / .08), 0 8px 20px -8px oklch(0.3 0.1 var(--h, 250) / .5); transition: transform .15s, background .15s; }
   .cal-shell { position: relative; background: var(--surface); border-radius: 0; padding: 24px 26px 18px; max-height: calc(100vh - 40px); overflow: auto; }
@@ -1392,6 +1415,7 @@
       </div>
     </section>
     <section class="resultscol" aria-label="Results">
+      <button class="daily-open picks-btn" id="openDaily2" hidden><span class="pk-stub" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/></svg></span><span class="pk-label">Today’s picks</span><span class="daily-left" id="dailyLeft2"></span></button>
       <div id="panels" style="display:flex;flex-direction:column;flex:1;min-height:0"></div>
       <div class="panel-foot"><div class="sysline" id="sysline"></div></div>
     </section>
@@ -3153,8 +3177,11 @@ function curateDaily(cards) {
 function paintDailyEntry() {
   const fresh = daily && daily.day === nyDay();
   const left = fresh ? dailyLeft() : 0;
-  $('openDaily').hidden = !fresh;
-  $('dailyLeft').textContent = left ? String(left) : '';
+  for (const [btn, count] of [['openDaily', 'dailyLeft'], ['openDaily2', 'dailyLeft2']]) {
+    $(btn).hidden = !fresh;
+    $(count).textContent = left ? String(left) : '';
+    $(btn).title = left ? left + (left === 1 ? ' pick' : ' picks') + ' left today' : 'Go through today’s picks again';
+  }
 }
 function openDaily() {
   if (!daily) return;
@@ -3163,7 +3190,8 @@ function openDaily() {
   const kept = infos.filter(info => daily.done[groupKey(info.card)] === 'in').map(info => info.n);
   $('dailyDate').textContent = new Date().toLocaleDateString('en-US', {timeZone: 'America/New_York', weekday: 'long', month: 'long', day: 'numeric'});
   $('dailyDeck').replaceChildren(showcase(current(), infos, {
-    start: start < 0 ? infos.length : start, interested: kept, inLabel: 'Save', renderDone: dailyDone,
+    // All decided already: go through them again from the top.
+    start: start < 0 ? 0 : start, interested: kept, inLabel: 'Save', renderDone: dailyDone,
     onDecide: (info, dir) => {
       const key = groupKey(info.card);
       daily.done[key] = dir > 0 ? 'in' : 'skip';
@@ -3243,6 +3271,7 @@ function exploreOpened() {
   setTimeout(openDaily, REDUCED() ? 0 : 250);
 }
 $('openDaily').onclick = openDaily;
+$('openDaily2').onclick = openDaily;
 paintDailyEntry();
 $('dailyClose').onclick = () => $('dailyDialog').close();
 $('dailyDialog').addEventListener('click', event => { if (event.target === $('dailyDialog')) $('dailyDialog').close(); });
