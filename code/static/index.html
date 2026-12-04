@@ -1188,6 +1188,11 @@
   .intro-card .intro-q { color: oklch(0.3 0.09 var(--ih)); }
   .intro-dots i.on { background: oklch(0.58 0.16 var(--dh)) !important; }
   .intro-dots i.past { background: oklch(0.8 0.08 var(--dh)); }
+  .intro-own { margin-top: 16px; }
+  .intro-own input { height: 42px; font: 400 16px var(--serif); }
+  .intro-own input:focus { border-color: oklch(0.5 0.15 var(--ih)); box-shadow: 0 0 0 3px oklch(0.92 0.05 var(--ih)); }
+  .intro-own .btn { height: 42px; padding: 0 18px; }
+  .intro-topics.settled > * { animation: none; }
   .intro-step { display: inline-block; margin: 0 0 10px; padding: 5px 10px; font: 500 13.5px/1 var(--serif);
                 color: oklch(0.38 0.12 var(--ih)); background: oklch(0.95 0.04 var(--ih)); }
   .intro-why .intro-q { margin-bottom: 10px; }
@@ -1456,7 +1461,7 @@
     </div>
     <div class="pprefs">
       <form id="prefs" class="pform" novalidate>
-        <h2 class="pform-title">Your preferences</h2>
+        <h2 class="pform-title">Your Saved Preferences</h2>
         <div class="pbox">
           <div class="ptabs" role="tablist" aria-label="Preferences"><button type="button" role="tab" class="ptab" id="ptInterestsTab" style="--th: 150" aria-controls="ptInterests" aria-selected="true" tabindex="0"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 8a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10Z"/></svg>Interests</button><button type="button" role="tab" class="ptab" id="ptWhereTab" style="--th: 255" aria-controls="ptWhere" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg>Where</button><button type="button" role="tab" class="ptab" id="ptWhenTab" style="--th: 70" aria-controls="ptWhen" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>When and how</button><button type="button" role="tab" class="ptab" id="ptTravelTab" style="--th: 28" aria-controls="ptTravel" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="3.5" width="12" height="13" rx="3"/><path d="M6 11h12M9 20.5l1.5-4M15 20.5l-1.5-4"/><circle cx="9.3" cy="13.8" r=".6"/><circle cx="14.7" cy="13.8" r=".6"/></svg>Getting there</button><button type="button" role="tab" class="ptab" id="ptCalendarTab" style="--th: 320" aria-controls="ptCalendar" aria-selected="false" tabindex="-1"><svg class="ptab-ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/></svg>Calendar</button></div>
           <div class="ppanels">
@@ -4847,9 +4852,28 @@ function renderIntro() {
     const count = el('span', {class: 'hint'});
     const upd = () => { count.textContent = intro.interests.length ? intro.interests.length + ' picked' : 'Pick a few'; };
     upd();
+    // Their own words count too: anything typed becomes a picked tile, like on Profile.
+    const grid = stagger(el('div', {class: 'topics intro-topics'}, ...topicTiles(intro, [], upd)));
+    const own = el('input', {placeholder: 'Something else? Type it, like “bike lanes” or “tenant rights”', maxlength: '40',
+      autocomplete: 'off', 'aria-label': 'Add your own interest'});
+    const addOwn = () => {
+      const value = own.value.trim().replace(/\s+/g, ' ');
+      if (!value) return;
+      if (!intro.interests.some(v => v.toLowerCase() === value.toLowerCase())) intro.interests = intro.interests.concat(value);
+      own.value = '';
+      grid.classList.add('settled');
+      grid.replaceChildren(...topicTiles(intro, [], upd));
+      upd();
+      const tile = [...grid.querySelectorAll('.topic')].find(t => t.textContent.trim().toLowerCase() === value.toLowerCase());
+      if (tile) { boing(tile); sparkle(tile, interestTone(value), 8); }
+      own.focus();
+    };
+    own.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addOwn(); } });
+    next.onclick = () => { addOwn(); goIntro(3); };  // don't lose words typed but not added
     card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 1 of 3'}),
       el('h2', {class: 'intro-q', id: 'introTitle', text: 'What do you care about?'}),
-      stagger(el('div', {class: 'topics intro-topics'}, ...topicTiles(intro, [], upd))),
+      grid,
+      el('div', {class: 'addtopic intro-own'}, own, el('button', {type: 'button', class: 'btn sm', text: 'Add', onclick: addOwn})),
       introNav(introBack(1), count, next), introDots());
   } else if (intro.step === 3) {
     const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => goIntro(4)});
@@ -4889,10 +4913,12 @@ const TOUR = [
   {target: 'nav.views button[data-view="prefs"]', title: 'Your profile', side: 'below', hue: 320,
    text: 'Your next four weeks, the events you saved, and the preferences you just set. Change them any time and your matches follow.'},
 ];
-const tour = {step: 0, layer: null};
-function startTour() {
+const tour = {step: 0, layer: null, thenPicks: false};
+/** thenPicks: on a first visit, Today's picks opens as soon as the tour ends (finished or skipped). */
+function startTour(thenPicks) {
   endTour();
   tour.step = 0;
+  tour.thenPicks = !!thenPicks;
   const spot = el('div', {class: 'tour-spot', 'aria-hidden': 'true'});
   const tip = el('div', {class: 'tour-tip', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tourTitle'});
   tour.layer = el('div', {class: 'tour'}, spot, tip);
@@ -4946,6 +4972,14 @@ function endTour() {
   tour.layer.remove(); tour.layer = null;
   window.removeEventListener('resize', placeTour);
   try { localStorage.setItem('cea_tour', 'done'); } catch (_) {}
+  if (tour.thenPicks && view === 'chat') {
+    tour.thenPicks = false;
+    if (daily && daily.day === nyDay() && dailyLeft()) {
+      try { localStorage.setItem('cea_explore_day', nyDay()); } catch (_) {}
+      setTimeout(openDaily, REDUCED() ? 0 : 250);
+    } else exploreOpened();  // picks still loading: it opens them once they arrive
+    return;
+  }
   if (view === 'chat') setTimeout(() => $('input') && $('input').focus(), 50);
 }
 document.addEventListener('keydown', event => {
@@ -4977,7 +5011,7 @@ function closeIntro(celebrateIt) {
     box.hidden = true; box.classList.remove('leaving'); box.replaceChildren();
     document.body.classList.remove('intro-open');
     showView('chat');
-    if (celebrateIt) setTimeout(startTour, REDUCED() ? 0 : 250);
+    if (celebrateIt) setTimeout(() => startTour(true), REDUCED() ? 0 : 250);
   }, REDUCED() ? 0 : 420);
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('intro').hidden) finishIntro(false); });
