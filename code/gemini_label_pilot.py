@@ -1,7 +1,6 @@
 """Compare catalog and proposed locations from public event listings."""
 import argparse
 import csv
-import os
 from pathlib import Path
 import random
 import re
@@ -14,6 +13,7 @@ from gemini_client import (
     DEFAULT_MODEL, DETAIL_TEXT_LIMIT, EXTRACTION_FIELDS, FIELDS, LABEL_VALUES,
     TEMPORARY_HTTP_ERRORS, classify, fetch_publisher_detail, list_models, review_fields,
 )
+from gemini_keys import discover_keys, load_env_file
 
 
 def sample_events(database, limit, title=None, seed=42, excluded_titles=()):
@@ -95,12 +95,14 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.limit <= 100 or not re.fullmatch(r"[a-zA-Z0-9._-]+", args.model):
         parser.error("use a limit from 1 to 100 and a bare model name")
-    key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not args.sample_only and not args.local_only and not key:
-        parser.error("set GEMINI_API_KEY first, or use --local-only or --sample-only")
+    keys = discover_keys()
+    if not args.sample_only and not args.local_only and not keys:
+        parser.error("set GEMINI_API_KEY, GEMINI_API_KEY_<n>, or GEMINI_API_KEYS first, "
+                     "or use --local-only or --sample-only")
+    key = keys[0] if keys else None
     if args.list_models:
-        if not key:
-            parser.error("set GEMINI_API_KEY to list models")
+        if not keys:
+            parser.error("set GEMINI_API_KEY, GEMINI_API_KEY_<n>, or GEMINI_API_KEYS to list models")
         try:
             list_models(key)
         except HTTPError as error:
@@ -153,7 +155,10 @@ def main():
                 labels = {}
                 if use_gemini:
                     try:
-                        labels = classify(batch, args.model, key)
+                        # None: draw from the shared key pool so this pilot
+                        # run benefits from rotation when multiple keys are
+                        # configured, instead of pinning to the first one.
+                        labels = classify(batch, args.model, None)
                     except HTTPError as error:
                         if error.code not in TEMPORARY_HTTP_ERRORS:
                             raise
@@ -204,4 +209,5 @@ def main():
 
 
 if __name__ == "__main__":
+    load_env_file(Path(__file__).resolve().parents[1] / ".env")
     main()

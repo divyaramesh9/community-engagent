@@ -7,10 +7,13 @@ the trusted validation boundary.
 
 import json
 from pathlib import Path
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import gemini_keys
+import gemini_models
 from gemini_client import (DEFAULT_MODEL, MODELS_URL, TEMPORARY_HTTP_ERRORS,
                            extract_response_json)
 from style_policy import STYLE_POLICY
@@ -69,16 +72,49 @@ SYSTEM_PROMPT = (Path(__file__).resolve().parent / "interpreter_prompt.txt"
 class GeminiInterpreter:
     """One bounded generateContent call returning the interpretation."""
 
-    def __init__(self, key=None, model=None, *, timeout=30):
-        import os
-        self.key = (key if key is not None
-                    else os.environ.get("GEMINI_API_KEY", "")).strip()
-        if not self.key:
-            raise ValueError("GEMINI_API_KEY is not configured")
-        self.model = (model
-                      or os.environ.get("GEMINI_INTERPRETER_MODEL", "").strip()
-                      or DEFAULT_MODEL)
+    def __init__(self, key=None, model=None, *, timeout=30, fallback=None, router=None):
+        """model: pin one model; otherwise the GEMINI_INTERPRETER_MODELS list
+        (or legacy GEMINI_INTERPRETER_MODEL, or DEFAULT_MODEL) is used with
+        automatic fallback across models (see gemini_models.py).
+
+        fallback: an interpreter (normally RuleInterpreter) used for one call
+        when no model can answer (all overloaded, rate-limited, unreachable, or
+        malformed output). Without it, the error propagates and the agent
+        replies that the model is unavailable, as before.
+        """
+        # An explicit key pins this interpreter to one key (no rotation,
+        # backward compatible with existing callers that pass a key
+        # string). Otherwise this interpreter draws from the shared,
+        # process-wide key pool, so it works with any of
+        # GEMINI_API_KEY_<n> / GEMINI_API_KEYS / legacy GEMINI_API_KEY, and
+        # picks up key rotation transparently. Only raise eagerly if there
+        # is truly no key configured anywhere.
+        self._explicit_key = key.strip() if isinstance(key, str) and key.strip() else None
+        if self._explicit_key is None and not gemini_keys.discover_keys():
+            raise ValueError(
+                "No Gemini API key is configured "
+                "(set GEMINI_API_KEY, GEMINI_API_KEY_<n>, or GEMINI_API_KEYS)")
+        self.models = [model] if model else gemini_models.discover_models()
+        self.model = self.models[0]
+        self.router = router or gemini_models.ModelRouter(
+            self.models, explicit_key=self._explicit_key)
+        self.fallback = fallback
         self.timeout = timeout
+        self._local = threading.local()
+
+    @property
+    def last_reader(self):
+        """Who answered this thread's latest call: "gemini:<model>" or "rule_fallback"."""
+        return getattr(self._local, "reader", None)
+
+    @property
+    def last_fallback_cause(self):
+        """Exception type that triggered the fallback on this thread's latest call."""
+        return getattr(self._local, "cause", None)
+
+    def key_usage(self):
+        """Requests per key label across every model's pool (labels only)."""
+        return self.router.key_usage()
 
     def __call__(self, context):
         # NOTE: no responseSchema. Constrained decoding on current Gemini
@@ -98,20 +134,35 @@ class GeminiInterpreter:
                 "maxOutputTokens": 8192,
             },
         }
-        result = None
-        for delay in (1, 2, None):
+        body = json.dumps(payload).encode()
+
+        def send(model, resolved_key):
             request = Request(
-                f"{MODELS_URL}/{self.model}:generateContent",
-                data=json.dumps(payload).encode(),
+                f"{MODELS_URL}/{model}:generateContent", data=body,
                 headers={"Content-Type": "application/json",
-                         "x-goog-api-key": self.key},
+                         "x-goog-api-key": resolved_key},
             )
-            try:
-                with urlopen(request, timeout=self.timeout) as response:
-                    result = json.load(response)
-                break
-            except HTTPError as error:
-                if error.code not in TEMPORARY_HTTP_ERRORS or delay is None:
-                    raise
-                time.sleep(delay)
-        return extract_response_json(result)
+            with urlopen(request, timeout=self.timeout) as response:
+                return json.load(response)
+
+        # Model-call accounting: key rotation (429/401/403/invalid key) and
+        # model fallback (overloaded/404) both happen inside this one call and
+        # are transport-level; neither counts against Agent.MAX_MODEL_CALLS,
+        # which counts how many times agent.py invokes self.interpreter(context).
+        # If nothing can answer and no fallback is configured, the error
+        # propagates and agent.py turns it into its "unavailable" reply.
+        self._local.reader = None
+        self._local.cause = None
+        try:
+            result = self.router.call(send)
+            interpretation = extract_response_json(result)
+        except Exception as error:
+            if self.fallback is None:
+                raise
+            # Degraded mode for this one call: the rule reader answers. Its
+            # output goes through the same validation and safety checks.
+            self._local.reader = "rule_fallback"
+            self._local.cause = type(error).__name__
+            return self.fallback(context)
+        self._local.reader = f"gemini:{self.router.last_model}"
+        return interpretation

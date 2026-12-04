@@ -53,10 +53,79 @@ python3.13 -m venv .venv
 
 Open http://localhost:8000. With the real `data/events.sqlite`, keep publisher
 verification on. For a synthetic fixture catalog, use `--no-verify` and point
-`--db` at that fixture. Optional environment variables: `GEMINI_API_KEY`
-(enables the Gemini interpreter; otherwise the offline rule fallback handles
-simple phrasing) and `GOOGLE_MAPS_API_KEY` (enables live travel/weather checks).
-Do not put either value in the browser, database, or repository.
+`--db` at that fixture. Optional environment variables: one or more Gemini
+API keys (enables the Gemini interpreter; otherwise the offline rule fallback
+handles simple phrasing) and `GOOGLE_MAPS_API_KEY` (enables live
+travel/weather checks). Do not put any of these values in the browser,
+database, or repository.
+
+Copy `.env.example` to `.env` and fill in real values, or export the
+variables in your shell — `code/server.py` and `code/scrape_events.py` both
+load a repo-root `.env` on startup (never overriding a variable that's
+already set in the environment). `.env` is gitignored.
+
+**Multiple Gemini keys / key rotation.** Gemini rate limits are per Google
+Cloud project, so one key alone has one shared limit. To get more effective
+throughput, configure several keys from **separate** projects and the app
+will round-robin across them automatically, cooling down (and later
+retrying) any key that hits a 429, and permanently disabling (until restart)
+any key that comes back invalid (401/403, or a 400 whose body says the key
+itself is invalid). A plain 400 (bad request) or a 5xx/timeout is never
+treated as a key problem and is retried/surfaced exactly as before. Keys can
+be set three ways, and are merged and de-duplicated (numbered first, then
+the list form, then legacy):
+
+```bash
+# Numbered (any count, not just 1-4):
+GEMINI_API_KEY_1=...
+GEMINI_API_KEY_2=...
+
+# Or a comma-separated list:
+GEMINI_API_KEYS=key-one,key-two
+
+# Or the original single-key form (still fully supported):
+GEMINI_API_KEY=...
+```
+
+Key rotation is purely a transport-level retry: switching keys for one
+interpretation attempt never counts as an extra model call against
+`Agent.MAX_MODEL_CALLS` (see the comment in `code/agent.py`), and
+`--gemini-max-requests` in `scrape_events.py` remains one total request
+budget across however many keys are configured, not a per-key cap. If every
+configured key is exhausted, the interpreter reports itself unavailable the
+same way it already does for any other model failure; catalog enrichment
+stops gracefully and keeps whatever it already saved. (The app itself now
+falls back further; see below.)
+
+**Model fallback and limited mode.** Models are configured in priority order
+(first = preferred) and each has its own key pool, because free-tier quotas
+are per model:
+
+```bash
+GEMINI_INTERPRETER_MODELS=gemini-3.1-flash-lite,<backup-model>
+# GEMINI_INTERPRETER_MODEL=...   # legacy single model, still supported
+```
+
+A model that is overloaded (408/5xx) or times out gets one quick retry, then
+cools down while the next model answers; cooldowns double on repeated overload
+(30 s, 60 s, ... capped at 10 min) and reset on success, so the preferred model
+is tried first again automatically once its cooldown ends. A model that returns
+404 for these keys is disabled until restart. Switching models, like switching
+keys, is transport-level and never counts against `Agent.MAX_MODEL_CALLS`
+(see `code/gemini_models.py`).
+
+If no model can answer, the app does not reply "unavailable": the rule
+interpreter reads that one message instead (*limited mode*). The reply ends with
+a short note saying a simpler reader handled it, the trace records
+`readers: ["rule_fallback"]`, `degraded: true` and the `fallback_cause`, and the
+next message tries Gemini again. Validation, the explicit-memory check and the
+calendar Confirm step are unchanged, so limited mode keeps every safety rule;
+offline evaluation of the rule reader (`eval_audit/`) measures its accuracy.
+To find which models your key and plan can use right now:
+
+```bash
+eval_audit/.venv/bin/python eval_audit/check_gemini.py --probe
+```
 
 Search-response event cards include a `weather` object on the card and on each
 nested occurrence. The backend checks only physical events whose start hour is

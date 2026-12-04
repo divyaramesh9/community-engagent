@@ -26,6 +26,7 @@ from urllib.request import Request, urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from gemini_client import DEFAULT_MODEL, MODELS_URL, list_models
+from gemini_keys import discover_keys, load_env_file
 from interpreter import INTERPRETATION_SCHEMA, SYSTEM_PROMPT
 
 
@@ -108,9 +109,10 @@ def main():
                         help="test schema on/off x temperature 0/1 in one run")
     args = parser.parse_args()
 
-    key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not key:
-        parser.error("set GEMINI_API_KEY first")
+    keys = discover_keys()
+    if not keys:
+        parser.error("set GEMINI_API_KEY, GEMINI_API_KEY_<n>, or GEMINI_API_KEYS first")
+    key = keys[0]  # this debug tool makes one-off raw calls; no rotation
 
     if args.list_models:
         list_models(key)
@@ -135,4 +137,5 @@ def main():
 
 
 if __name__ == "__main__":
+    load_env_file(Path(__file__).resolve().parents[1] / ".env")
     main()

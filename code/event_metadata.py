@@ -5,6 +5,7 @@ from hashlib import sha256
 from urllib.error import HTTPError, URLError
 from time import sleep
 
+import gemini_keys
 from gemini_client import (
     DETAIL_FIELDS, DETAIL_TEXT_LIMIT, FIELDS, GENERIC_PLACES, PROMPT, classify, fetch_publisher_detail,
     publisher_host, PUBLISHER_HOSTS, review_fields,
@@ -61,7 +62,15 @@ def accepted_metadata(event, labels):
 
 
 def enrich_catalog(db, key, model, max_requests, eligible_sources):
-    """Batch public listings, retry transient errors, and count all request attempts."""
+    """Batch public listings, retry transient errors, and count all request
+    attempts. ``key`` keeps its historical meaning: an explicit key string
+    pins every classify() call to that one key (no rotation, unchanged
+    behavior for existing callers); a falsy key makes classify() draw from
+    the shared Gemini key pool (see gemini_keys.default_pool()), so
+    ``max_requests`` remains a single TOTAL request budget across however
+    many keys are configured, not a per-key cap — each underlying HTTP
+    attempt consumed by key rotation inside one classify() call is counted
+    against that same budget below."""
     if max_requests == 0:
         return 0, 0
     rows = db.execute("""
@@ -106,11 +115,17 @@ def enrich_catalog(db, key, model, max_requests, eligible_sources):
             event["detail_text"] = "\n\n".join(urls_seen[url][:limit] for url in urls if urls_seen[url])
         events = [event for event, _, _ in batch]
         for attempt, retry_delay in enumerate((2, 5, None), start=1):
-            requests += 1
+            # When sharing the pool (no explicit key), count every
+            # underlying HTTP attempt this classify() call makes
+            # (including ones consumed by key rotation) against the total
+            # request budget, not just one per classify() call.
+            pool = None if key else gemini_keys.default_pool()
+            before = pool.total_calls if pool else 0
             try:
                 labels = classify(events, model, key, retry=False)
-                break
-            except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            except (OSError, ValueError, KeyError, IndexError, TypeError,
+                     gemini_keys.NoKeyAvailable) as exc:
+                requests += max((pool.total_calls - before) if pool else 1, 1)
                 reason = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
                 transient = (exc.code in TEMPORARY_HTTP_ERRORS if isinstance(exc, HTTPError)
                              else isinstance(exc, (TimeoutError, ConnectionError, URLError)))
@@ -121,6 +136,9 @@ def enrich_catalog(db, key, model, max_requests, eligible_sources):
                 print(f"Gemini {reason}; retrying batch in {retry_delay}s "
                       f"(attempt {attempt + 1}/3).", file=sys.stderr)
                 sleep(retry_delay)
+                continue
+            requests += max((pool.total_calls - before) if pool else 1, 1)
+            break
         with db:
             db.executemany("""
                 INSERT INTO event_enrichment VALUES (?, ?, ?, ?)

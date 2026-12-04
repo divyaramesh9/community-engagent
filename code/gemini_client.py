@@ -9,6 +9,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from lxml import etree, html
 
+import gemini_keys
+
 DEFAULT_MODEL = "gemini-3.1-flash-lite"
 MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 TEMPORARY_HTTP_ERRORS = {408, 500, 502, 503, 504}
@@ -196,15 +198,23 @@ def classify(events, model, key, *, retry=True):
             }},
         },
     }
-    request = Request(
-        f"{MODELS_URL}/{model}:generateContent",
-        data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "x-goog-api-key": key},
-    )
+    body = json.dumps(payload).encode()
+    url = f"{MODELS_URL}/{model}:generateContent"
+
+    def send(resolved_key):
+        request = Request(
+            url, data=body,
+            headers={"Content-Type": "application/json", "x-goog-api-key": resolved_key},
+        )
+        with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            return json.load(response)
+
+    pool = gemini_keys.KeyPool([key]) if key else gemini_keys.default_pool()
+    if pool is None:
+        raise gemini_keys.NoKeyAvailable("No Gemini API key is configured.")
     for attempt, delay in enumerate((1, 2, None) if retry else (None,), start=1):
         try:
-            with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
-                result = json.load(response)
+            result = gemini_keys.call_with_rotation(pool, send)
             break
         except HTTPError as error:
             if error.code not in TEMPORARY_HTTP_ERRORS or delay is None:
@@ -224,12 +234,18 @@ def classify(events, model, key, *, retry=True):
     return {label["id"]: label for label in labels}
 
 
-def list_models(key):
+def list_models(key=None):
+    pool = gemini_keys.KeyPool([key]) if key else gemini_keys.default_pool()
+    if pool is None:
+        raise gemini_keys.NoKeyAvailable("No Gemini API key is configured.")
     params = {"pageSize": 100}
     while True:
-        request = Request(MODELS_URL + "?" + urlencode(params), headers={"x-goog-api-key": key})
-        with urlopen(request, timeout=30) as response:
-            page = json.load(response)
+        def send(resolved_key, params=params):
+            request = Request(MODELS_URL + "?" + urlencode(params),
+                              headers={"x-goog-api-key": resolved_key})
+            with urlopen(request, timeout=30) as response:
+                return json.load(response)
+        page = gemini_keys.call_with_rotation(pool, send)
         for model in page.get("models", []):
             if "generateContent" in model.get("supportedGenerationMethods", []):
                 print(model["name"].removeprefix("models/"))
