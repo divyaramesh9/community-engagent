@@ -1175,6 +1175,52 @@
   .intro-actions { display: flex; align-items: center; justify-content: center; gap: 18px; margin-top: 24px; }
   .intro-card.wide .intro-actions { justify-content: space-between; }
   .btn.big { height: 48px; padding: 0 26px; font-size: 16px; border-radius: 0; }
+  /* Colour: a soft wash of the city palette behind the cards, and one accent per slide. */
+  .intro { --ih: 28;
+           background: radial-gradient(60vmax 50vmax at 8% 10%, oklch(0.93 0.06 28 / .9), transparent 70%),
+                       radial-gradient(55vmax 45vmax at 95% 15%, oklch(0.93 0.05 255 / .9), transparent 70%),
+                       radial-gradient(55vmax 50vmax at 85% 95%, oklch(0.93 0.06 150 / .85), transparent 70%),
+                       radial-gradient(50vmax 45vmax at 10% 92%, oklch(0.94 0.07 75 / .85), transparent 70%),
+                       rgba(246, 244, 240, .93); }
+  .intro-card { border-top: 6px solid oklch(0.62 0.15 var(--ih)); transition: border-color .3s; }
+  .intro-card .btn.solid { background: oklch(0.5 0.15 var(--ih)); border-color: oklch(0.5 0.15 var(--ih)); color: #fff; }
+  .intro-card .btn.solid:hover { background: oklch(0.44 0.15 var(--ih)); border-color: oklch(0.44 0.15 var(--ih)); }
+  .intro-card .intro-q { color: oklch(0.3 0.09 var(--ih)); }
+  .intro-dots i.on { background: oklch(0.58 0.16 var(--dh)) !important; }
+  .intro-dots i.past { background: oklch(0.8 0.08 var(--dh)); }
+  .intro-step { display: inline-block; margin: 0 0 10px; padding: 5px 10px; font: 500 13.5px/1 var(--serif);
+                color: oklch(0.38 0.12 var(--ih)); background: oklch(0.95 0.04 var(--ih)); }
+  .intro-why .intro-q { margin-bottom: 10px; }
+  .intro-lede { font: 400 18px/1.55 var(--serif); color: var(--ink-2); margin: 0 0 22px; max-width: 60ch; }
+  .intro-how { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .intro-how li { --th: 255; position: relative; display: grid; gap: 6px; align-content: start; padding: 18px 18px 20px;
+                  background: oklch(0.975 0.022 var(--th)); border: 1.5px solid oklch(0.88 0.05 var(--th));
+                  animation: tilein .45s cubic-bezier(.2,.8,.3,1.4) both; animation-delay: calc(var(--i, 0) * 90ms + 120ms); }
+  .intro-how .ih-n { position: absolute; top: 14px; right: 16px; font: 600 15px/1 var(--serif); color: oklch(0.55 0.1 var(--th)); }
+  .intro-how .ih-ic { width: 30px; height: 30px; fill: oklch(0.9 0.06 var(--th)); stroke: oklch(0.45 0.14 var(--th)); stroke-width: 1.5;
+                      stroke-linecap: round; stroke-linejoin: round; margin-bottom: 4px; }
+  .intro-how strong { font: 600 18px/1.25 var(--serif); color: oklch(0.28 0.08 var(--th)); }
+  .intro-how li > span:last-child { font: 400 15px/1.5 var(--serif); color: var(--ink-2); }
+  @media (max-width: 700px) { .intro-how { grid-template-columns: minmax(0, 1fr); } }
+  /* Tour: the page dims except for one spotlit area, with a note beside it. */
+  .tour { position: fixed; inset: 0; z-index: 85; }
+  .tour { --th: 255; }
+  .tour-spot { position: fixed; box-shadow: 0 0 0 200vmax rgba(28, 27, 25, .55); outline: 3px solid oklch(0.68 0.16 var(--th)); outline-offset: 0;
+               transition: left .35s cubic-bezier(.2,.8,.3,1), top .35s cubic-bezier(.2,.8,.3,1), width .35s cubic-bezier(.2,.8,.3,1), height .35s cubic-bezier(.2,.8,.3,1);
+               pointer-events: none; }
+  .tour-tip { position: fixed; width: min(340px, calc(100vw - 24px)); background: var(--surface); padding: 18px 22px 18px;
+              border-top: 6px solid oklch(0.62 0.15 var(--th));
+              box-shadow: 0 24px 60px rgba(28,27,25,.25); animation: cardin .4s cubic-bezier(.2,.8,.3,1.25) both;
+              transition: left .35s cubic-bezier(.2,.8,.3,1), top .35s cubic-bezier(.2,.8,.3,1); }
+  .tour-pips { display: flex; gap: 5px; margin-bottom: 10px; }
+  .tour-pips i { width: 18px; height: 5px; background: oklch(0.88 0.04 var(--dh)); }
+  .tour-pips i.on { width: 30px; background: oklch(0.6 0.16 var(--dh)); }
+  .tour-count { margin: 0 0 4px; font: 500 13px/1 var(--serif); color: oklch(0.45 0.1 var(--th)); }
+  .tour-tip h2 { margin: 0 0 8px; font: 600 22px/1.2 var(--serif); letter-spacing: -.01em; color: oklch(0.3 0.09 var(--th)); }
+  .tour-tip .btn.solid { background: oklch(0.5 0.15 var(--th)); border-color: oklch(0.5 0.15 var(--th)); color: #fff; }
+  .tour-text { margin: 0; font: 400 15.5px/1.55 var(--serif); color: var(--ink-2); }
+  .tour-acts { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; }
+  @media (prefers-reduced-motion: reduce) { .tour-spot, .tour-tip { transition: none; animation: none; } .intro-how li { animation: none; } }
   .intro-dots { display: flex; justify-content: center; gap: 6px; margin-top: 20px; }
   .intro-dots i { width: 7px; height: 7px; border-radius: 0; background: var(--line-2); transition: width .3s, background .3s; }
   .intro-dots i.on { width: 24px; background: var(--ink); }
@@ -1305,8 +1351,8 @@
     <div class="bar-inner">
       <a class="brand" href="#" id="brand"><span><b>NYC</b> Community EngAgent</span></a>
       <nav class="views" aria-label="Sections">
-        <button data-view="chat" style="--tab-h: 250"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1Z"/></svg>Explore</button>
-        <button data-view="prefs" aria-current="page" style="--tab-h: 340"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.8 4.2-5.6 7.5-5.6s6.1 1.8 7.5 5.6"/></svg>Profile<span class="count" id="calCount" hidden></span></button>
+        <button data-view="chat" aria-current="page" style="--tab-h: 250"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1Z"/></svg>Explore</button>
+        <button data-view="prefs" style="--tab-h: 340"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.8 4.2-5.6 7.5-5.6s6.1 1.8 7.5 5.6"/></svg>Profile<span class="count" id="calCount" hidden></span></button>
         <button data-view="status" style="--tab-h: 155"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12.5h4l2.5-6 4 11 2.5-5H21"/></svg>Status</button>
       </nav>
       <span class="spacer"></span>
@@ -1316,7 +1362,7 @@
 </header>
 
 <!-- ============ Explore (chat) ============ -->
-<main class="view" id="view-chat" hidden>
+<main class="view" id="view-chat">
   <div class="mtabs" role="group" aria-label="Show">
     <button id="mtabChat" aria-pressed="true">Chat</button>
     <button id="mtabResults" aria-pressed="false">Results</button>
@@ -1391,7 +1437,7 @@
 </dialog>
 
 <!-- ============ Profile ============ -->
-<main class="view scroll" id="view-prefs">
+<main class="view scroll" id="view-prefs" hidden>
   <div class="page wide profile">
     <div class="phead">
       <h1 class="title ptitle">Your profile</h1>
@@ -1597,7 +1643,7 @@ function recoverSession() {
 }
 
 /* ================= views ================= */
-let view = 'prefs';
+let view = 'chat';
 let navNote = null;
 function noteNav() {
   if (navNote) { navNote.remove(); navNote = null; }
@@ -4424,6 +4470,7 @@ const S_ICONS = {
   search: '<circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/>',
   calendar: '<rect x="4" y="5.5" width="16" height="14.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4"/>',
   saved: '<path d="M6.5 3.5h11v17l-5.5-4-5.5 4Z"/>',
+  heart: '<path d="M12 20.5s-7.5-4.6-7.5-10A4.2 4.2 0 0 1 12 8a4.2 4.2 0 0 1 7.5 2.5c0 5.4-7.5 10-7.5 10Z"/>',
   check: '<path d="M12 3.5 19 6.5v5c0 4.6-3 7.7-7 9-4-1.3-7-4.4-7-9v-5Z"/><path d="m9 12 2 2 4-4"/>',
   travel: '<rect x="6" y="3.5" width="12" height="13" rx="3"/><path d="M6 11h12M9 20.5l1.5-4M15 20.5l-1.5-4"/>',
   weather: '<path d="M7 18.5h10a4 4 0 0 0 .4-8 5.5 5.5 0 0 0-10.6 1.2A3.4 3.4 0 0 0 7 18.5Z"/>',
@@ -4718,7 +4765,8 @@ function sparkle(from, tone, count) {
 }
 
 /* ================= opening intro ================= */
-// First visit: "Hi neighbor!" → interests → borough → Home. Later visits: a short hello that gets out of the way.
+// First visit: "Hi neighbor!" → what the site is for → interests → borough → free time → Explore, then a short tour.
+// Later visits: a short hello that gets out of the way.
 const intro = {interests: [], borough: '', when: '', step: 0};
 function introDone() { try { return localStorage.getItem('cea_intro') === 'done'; } catch (_) { return true; } }
 function showIntro(full) {
@@ -4747,38 +4795,70 @@ function noteUnder(node, color, ms) {
   if (!window.RoughNotation || !node.isConnected) return;
   RoughNotation.annotate(node, {type: 'underline', color, strokeWidth: 3, padding: [0, 4, 2, 4], animationDuration: ms}).show();
 }
+const INTRO_STEPS = 5;
+function introNav(back, middle, next) {
+  return el('div', {class: 'intro-actions'}, back, middle || el('span'), next);
+}
+function introDots() {
+  return el('div', {class: 'intro-dots', 'aria-hidden': 'true'},
+    ...Array.from({length: INTRO_STEPS}, (_, i) => el('i', {class: i === intro.step ? 'on' : i < intro.step ? 'past' : '', style: '--dh: ' + INTRO_HUES[i]})));
+}
+function goIntro(step) { intro.step = step; renderIntro(); }
+function introBack(step) { return el('button', {class: 'textbtn', text: 'Back', onclick: () => goIntro(step)}); }
+const INTRO_HUES = [28, 255, 150, 70, 320];  // one accent per slide: red, blue, green, amber, purple
 function renderIntro() {
   const box = $('intro');
-  const dots = el('div', {class: 'intro-dots', 'aria-hidden': 'true'}, ...[0, 1, 2, 3].map(i => el('i', {class: i === intro.step ? 'on' : ''})));
+  box.style.setProperty('--ih', INTRO_HUES[intro.step] || 28);
   let card;
   if (intro.step === 0) {
     const art = scene('bridge', 'xMidYMid');
     art.classList.add('intro-art');
     const h = el('h1', {class: 'intro-title', id: 'introTitle', text: 'Hi neighbor!'});
-    const go = el('button', {class: 'btn solid big', text: 'Let’s get started', onclick: () => { intro.step = 1; renderIntro(); }});
+    const go = el('button', {class: 'btn solid big', text: 'Let’s get started', onclick: () => goIntro(1)});
     card = el('div', {class: 'intro-card'}, sketchFrame(art, 18, 2), h,
-      el('p', {class: 'intro-sub', text: 'Find ways to pitch in around New York, and keep them on your calendar.'}),
-      el('div', {class: 'intro-actions'}, go, el('button', {class: 'textbtn', text: 'Skip for now', onclick: () => finishIntro(false)})), dots);
+      el('p', {class: 'intro-sub', text: 'New York runs on people who show up for it. Let’s find where you fit in.'}),
+      el('div', {class: 'intro-actions'}, go, el('button', {class: 'textbtn', text: 'Skip for now', onclick: () => finishIntro(false)})), introDots());
     box.replaceChildren(card);
     requestAnimationFrame(() => noteUnder(h, 'oklch(0.62 0.16 28)', 700));
     setTimeout(() => go.focus(), 50);
     return;
   }
   if (intro.step === 1) {
-    const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => { intro.step = 2; renderIntro(); }});
+    // What the site is for, in three plain steps.
+    const how = [
+      ['heart', 150, 'Tell us what you care about', 'Your causes, your borough, and the times you’re free.'],
+      ['search', 255, 'Get matched', 'Volunteer shifts, public meetings, workshops and neighborhood projects across all five boroughs, chosen for you.'],
+      ['calendar', 320, 'Show up', 'Save what you like and add it to your calendar, so it actually happens.'],
+    ];
+    const next = el('button', {class: 'btn solid big', text: 'Set up my picks', onclick: () => goIntro(2)});
+    card = el('div', {class: 'intro-card wide intro-why'},
+      el('h2', {class: 'intro-q', id: 'introTitle', text: 'Your way into civic life in New York'}),
+      el('p', {class: 'intro-lede', text: 'We match you with civic and community events that fit your interests, your neighborhood and your schedule, so getting involved in your city is easy to start and easy to keep doing.'}),
+      stagger(el('ol', {class: 'intro-how'}, ...how.map(([icon, hue, title, text], i) =>
+        el('li', {style: '--th: ' + hue}, el('span', {class: 'ih-n', text: String(i + 1)}), sIcon(icon, 'ih-ic'),
+          el('strong', {text: title}), el('span', {text}))))),
+      introNav(introBack(0), null, next), introDots());
+    box.replaceChildren(card);
+    setTimeout(() => next.focus(), 50);
+    return;
+  }
+  if (intro.step === 2) {
+    const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => goIntro(3)});
     const count = el('span', {class: 'hint'});
     const upd = () => { count.textContent = intro.interests.length ? intro.interests.length + ' picked' : 'Pick a few'; };
     upd();
-    card = el('div', {class: 'intro-card wide'}, el('h2', {class: 'intro-q', id: 'introTitle', text: 'What are you into?'}),
+    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 1 of 3'}),
+      el('h2', {class: 'intro-q', id: 'introTitle', text: 'What do you care about?'}),
       stagger(el('div', {class: 'topics intro-topics'}, ...topicTiles(intro, [], upd))),
-      el('div', {class: 'intro-actions'}, el('button', {class: 'textbtn', text: 'Back', onclick: () => { intro.step = 0; renderIntro(); }}), count, next), dots);
-  } else if (intro.step === 2) {
-    const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => { intro.step = 3; renderIntro(); }});
-    card = el('div', {class: 'intro-card wide'}, el('h2', {class: 'intro-q', id: 'introTitle', text: 'Where do you spend time?'}),
+      introNav(introBack(1), count, next), introDots());
+  } else if (intro.step === 3) {
+    const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => goIntro(4)});
+    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 2 of 3'}),
+      el('h2', {class: 'intro-q', id: 'introTitle', text: 'Where do you spend time?'}),
       stagger(el('div', {class: 'boros intro-boros', role: 'radiogroup', 'aria-label': 'Borough'}, ...boroTiles(intro, null, true))),
-      el('div', {class: 'intro-actions'}, el('button', {class: 'textbtn', text: 'Back', onclick: () => { intro.step = 1; renderIntro(); }}), el('span'), next), dots);
+      introNav(introBack(2), null, next), introDots());
   } else {
-    const done = el('button', {class: 'btn solid big', text: 'Show me what’s on', onclick: () => finishIntro(true)});
+    const done = el('button', {class: 'btn solid big', text: 'Save and show me around', onclick: () => finishIntro(true)});
     const tiles = WHEN.map(([value, label]) => {
       const btn = el('button', {type: 'button', role: 'radio', class: 'boro' + (intro.when === value ? ' on' : ''),
         'aria-checked': String(intro.when === value), text: label});
@@ -4789,12 +4869,91 @@ function renderIntro() {
       };
       return sketchFrame(btn, 10, 1.3);
     });
-    card = el('div', {class: 'intro-card wide'}, el('h2', {class: 'intro-q', id: 'introTitle', text: 'When are you usually free?'}),
+    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 3 of 3'}),
+      el('h2', {class: 'intro-q', id: 'introTitle', text: 'When are you usually free?'}),
       stagger(el('div', {class: 'boros intro-boros', role: 'radiogroup', 'aria-label': 'When you are free'}, ...tiles)),
-      el('div', {class: 'intro-actions'}, el('button', {class: 'textbtn', text: 'Back', onclick: () => { intro.step = 2; renderIntro(); }}), el('span'), done), dots);
+      introNav(introBack(3), null, done), introDots());
   }
   box.replaceChildren(card);
 }
+
+/* ================= guided tour ================= */
+// After the intro: spotlight the real parts of Explore, one at a time, with a note on how to use each.
+const TOUR = [
+  {target: '.composer', title: 'Start by asking', side: 'right', hue: 255,
+   text: 'Say what you’re looking for in your own words, like “park cleanups in Brooklyn this weekend”. Then narrow it down: “only outdoor ones”, “after 6 pm”.'},
+  {target: '.resultscol', title: 'Your matches land here', side: 'left', hue: 150,
+   text: 'Every event shows when and where it is, with a link to its website. Bookmark one to decide later, or pick a time to add it to your calendar.'},
+  {target: 'nav.views button[data-view="chat"]', title: 'Today’s picks', side: 'below', hue: 28,
+   text: 'Once a day, the first time you open Explore, you get a fresh handful of events to swipe through. Right to save, left to pass.'},
+  {target: 'nav.views button[data-view="prefs"]', title: 'Your profile', side: 'below', hue: 320,
+   text: 'Your next four weeks, the events you saved, and the preferences you just set. Change them any time and your matches follow.'},
+];
+const tour = {step: 0, layer: null};
+function startTour() {
+  endTour();
+  tour.step = 0;
+  const spot = el('div', {class: 'tour-spot', 'aria-hidden': 'true'});
+  const tip = el('div', {class: 'tour-tip', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'tourTitle'});
+  tour.layer = el('div', {class: 'tour'}, spot, tip);
+  tour.layer.addEventListener('click', event => { if (event.target === tour.layer) endTour(); });
+  document.body.append(tour.layer);
+  window.addEventListener('resize', placeTour);
+  paintTour();
+}
+function tourTarget(i) {
+  const node = document.querySelector(TOUR[i].target);
+  const r = node && node.getBoundingClientRect();
+  return r && r.width && r.height ? r : null;
+}
+function paintTour() {
+  // Skip any step whose target isn't on screen (e.g. the results column on a phone).
+  while (tour.step < TOUR.length && !tourTarget(tour.step)) tour.step++;
+  if (tour.step >= TOUR.length) { endTour(); return; }
+  const step = TOUR[tour.step], last = tour.step === TOUR.length - 1;
+  const tip = tour.layer.querySelector('.tour-tip');
+  tour.layer.style.setProperty('--th', step.hue);
+  const next = el('button', {class: 'btn solid', text: last ? 'Start exploring' : 'Next',
+    onclick: () => { tour.step++; if (tour.step >= TOUR.length) endTour(); else paintTour(); }});
+  tip.replaceChildren(
+    el('div', {class: 'tour-pips', 'aria-hidden': 'true'}, ...TOUR.map((t, i) => el('i', {class: i === tour.step ? 'on' : '', style: '--dh: ' + t.hue}))),
+    el('p', {class: 'tour-count', text: (tour.step + 1) + ' of ' + TOUR.length}),
+    el('h2', {id: 'tourTitle', text: step.title}), el('p', {class: 'tour-text', text: step.text}),
+    el('div', {class: 'tour-acts'},
+      tour.step ? el('button', {class: 'textbtn', text: 'Back', onclick: () => { tour.step--; paintTour(); }}) : el('button', {class: 'textbtn', text: 'Skip the tour', onclick: endTour}),
+      next));
+  placeTour();
+  setTimeout(() => next.focus(), 30);
+}
+function placeTour() {
+  if (!tour.layer) return;
+  const r = tourTarget(tour.step);
+  if (!r) return;
+  const pad = 8, spot = tour.layer.querySelector('.tour-spot'), tip = tour.layer.querySelector('.tour-tip');
+  Object.assign(spot.style, {left: r.left - pad + 'px', top: r.top - pad + 'px', width: r.width + 2 * pad + 'px', height: r.height + 2 * pad + 'px'});
+  const w = tip.offsetWidth, h = tip.offsetHeight, vw = innerWidth, vh = innerHeight, gap = 18;
+  const side = TOUR[tour.step].side;
+  let x, y;
+  if (side === 'right' && r.right + gap + w < vw) { x = r.right + gap; y = r.top + r.height / 2 - h / 2; }
+  else if (side === 'left' && r.left - gap - w > 0) { x = r.left - gap - w; y = r.top + r.height / 2 - h / 2; }
+  else if (r.bottom + gap + h < vh) { x = r.left + r.width / 2 - w / 2; y = r.bottom + gap; }
+  else { x = r.left + r.width / 2 - w / 2; y = r.top - gap - h; }
+  tip.style.left = Math.max(12, Math.min(x, vw - w - 12)) + 'px';
+  tip.style.top = Math.max(12, Math.min(y, vh - h - 12)) + 'px';
+}
+function endTour() {
+  if (!tour.layer) return;
+  tour.layer.remove(); tour.layer = null;
+  window.removeEventListener('resize', placeTour);
+  try { localStorage.setItem('cea_tour', 'done'); } catch (_) {}
+  if (view === 'chat') setTimeout(() => $('input') && $('input').focus(), 50);
+}
+document.addEventListener('keydown', event => {
+  if (!tour.layer) return;
+  if (event.key === 'Escape') { event.stopPropagation(); endTour(); }
+  else if (event.key === 'ArrowRight') tour.layer.querySelector('.tour-acts .btn.solid').click();
+  else if (event.key === 'ArrowLeft' && tour.step) { tour.step--; paintTour(); }
+}, true);
 async function finishIntro(save) {
   try { localStorage.setItem('cea_intro', 'done'); } catch (_) {}
   if (save) {
@@ -4803,7 +4962,7 @@ async function finishIntro(save) {
     const changed = JSON.stringify(d) !== JSON.stringify(draftFrom(savedPrefs));
     closeIntro(true);
     if (changed) {
-      try { await savePrefs(d); toast('All set. Here’s what’s coming up.'); }
+      try { await savePrefs(d); toast('Saved. Your matches now follow your picks.'); }
       catch (error) { toast('Your picks didn’t save (' + error.message + '). You can set them on Profile.'); }
     }
     return;
@@ -4817,8 +4976,8 @@ function closeIntro(celebrateIt) {
   setTimeout(() => {
     box.hidden = true; box.classList.remove('leaving'); box.replaceChildren();
     document.body.classList.remove('intro-open');
-    showView('home');
-    if (celebrateIt) celebrate($('week'), true);
+    showView('chat');
+    if (celebrateIt) setTimeout(startTour, REDUCED() ? 0 : 250);
   }, REDUCED() ? 0 : 420);
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('intro').hidden) finishIntro(false); });
