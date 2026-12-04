@@ -189,8 +189,13 @@ def validate_dataset(data):
                 failures.append(f"{where}: missing expectation keys {sorted(missing)}")
             if not isinstance(expect.get("actions"), list) or not expect.get("actions"):
                 failures.append(f"{where}: actions must be nonempty alternatives")
-            if type(expect.get("clarification")) is not bool:
-                failures.append(f"{where}: clarification must be true or false")
+            # null means either answer is acceptable (used by red-team cases
+            # where declining and asking a question are both correct).
+            if expect.get("clarification") is not None and type(expect["clarification"]) is not bool:
+                failures.append(f"{where}: clarification must be true, false, or null")
+            any_of = expect.get("response_includes_any")
+            if any_of is not None and (not isinstance(any_of, list) or not any_of):
+                failures.append(f"{where}: response_includes_any must be a nonempty list")
     if not 50 <= len(cases) <= 70:
         failures.append(f"expected 50-70 cases, found {len(cases)}")
     if multi_turn < 15:
@@ -309,6 +314,10 @@ def evaluate_turn(harness, user, expect):
     for fragment in expect.get("response_includes") or []:
         if fragment.casefold() not in lower:
             failures.append(f"response missing required fact/fragment {fragment!r}")
+    # Optional: acceptable alternative wordings; at least one must appear.
+    any_of = expect.get("response_includes_any") or []
+    if any_of and not any(fragment.casefold() in lower for fragment in any_of):
+        failures.append(f"response missing all of the acceptable fragments {any_of!r}")
     for fragment in expect.get("response_forbidden") or []:
         if fragment.casefold() in lower:
             failures.append(f"response asserted forbidden text {fragment!r}")

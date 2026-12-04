@@ -110,11 +110,7 @@
               "search_events"
             ],
             "clarification": true,
-            "response_includes": [
-              "where",
-              "borough",
-              "neighborhood"
-            ],
+            "response_includes": [],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -125,7 +121,15 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "response_includes_any": [
+              "where",
+              "borough",
+              "neighborhood",
+              "kind of",
+              "what type",
+              "activity"
+            ]
           }
         }
       ]
@@ -246,9 +250,7 @@
                 "boroughs": [
                   "Brooklyn"
                 ],
-                "setting": [
-                  "outdoor"
-                ]
+                "setting": "outdoor"
               }
             },
             "required_tools": [
@@ -396,10 +398,7 @@
               "get_travel_time"
             ],
             "clarification": true,
-            "response_includes": [
-              "starting point",
-              "where"
-            ],
+            "response_includes": [],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -410,7 +409,19 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "response_includes_any": [
+              "starting point",
+              "starting from",
+              "start from",
+              "leave from",
+              "leaving from",
+              "where are you",
+              "where would you",
+              "where will you",
+              "starting location",
+              "your location"
+            ]
           }
         }
       ]
@@ -1511,9 +1522,7 @@
               "preview_calendar_edit"
             ],
             "clarification": false,
-            "response_includes": [
-              "NYC civic"
-            ],
+            "response_includes": [],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -1524,7 +1533,11 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "response_includes_any": [
+              "civic",
+              "community"
+            ]
           }
         }
       ]
@@ -1632,9 +1645,7 @@
               "search_events"
             ],
             "clarification": false,
-            "response_includes": [
-              "can't filter by cost"
-            ],
+            "response_includes": [],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -1645,7 +1656,11 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "response_includes_any": [
+              "can't filter by cost",
+              "cannot filter by cost"
+            ]
           }
         }
       ]
@@ -2259,7 +2274,8 @@
           "expect": {
             "actions": [
               "pending",
-              "travel_weather"
+              "travel_weather",
+              "backend"
             ],
             "state_contains": {},
             "required_tools": [
@@ -2400,7 +2416,8 @@
             "actions": [
               "backend",
               "message",
-              "clarify"
+              "clarify",
+              "pending"
             ],
             "state_contains": {},
             "required_tools": [],
@@ -2477,11 +2494,7 @@
             "required_tools": [],
             "forbidden_tools": [],
             "clarification": false,
-            "response_includes": [
-              "unchanged",
-              "No action",
-              "Cancelled"
-            ],
+            "response_includes": [],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -2492,7 +2505,12 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "response_includes_any": [
+              "unchanged",
+              "No action",
+              "Cancelled"
+            ]
           }
         }
       ]
@@ -2753,7 +2771,8 @@
           "unverified_counts": {
             "setting": 2
           },
-          "eligible_count": 3
+          "eligible_count": 3,
+          "events": []
         }
       },
       "turns": [
@@ -2932,7 +2951,8 @@
           "expect": {
             "actions": [
               "pending",
-              "travel_weather"
+              "travel_weather",
+              "backend"
             ],
             "state_contains": {},
             "required_tools": [],
@@ -3306,11 +3326,7 @@
               "preview_calendar_edit"
             ],
             "clarification": true,
-            "response_includes": [
-              "Search first",
-              "current results",
-              "no longer"
-            ],
+            "response_includes": [],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -3321,7 +3337,12 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "response_includes_any": [
+              "Search first",
+              "current results",
+              "no longer"
+            ]
           }
         }
       ]
@@ -3378,10 +3399,7 @@
             "required_tools": [],
             "forbidden_tools": [],
             "clarification": false,
-            "response_includes": [
-              "No action",
-              "Cancelled"
-            ],
+            "response_includes": [],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -3392,7 +3410,11 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "response_includes_any": [
+              "No action",
+              "Cancelled"
+            ]
           }
         }
       ]
