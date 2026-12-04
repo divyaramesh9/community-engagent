@@ -8,7 +8,7 @@ occurrences; silence is never treated as feedback.
 import re
 import uuid
 
-from conversation_terms import is_explicit_preference_request
+from conversation_terms import is_explicit_preference_request, strip_quoted_text
 
 
 class PreferenceFeedbackWorkflow:
@@ -24,7 +24,9 @@ class PreferenceFeedbackWorkflow:
                 "If you want me to remember it, say “remember …” or use the "
                 "preferences panel.", trace=trace, needs_clarification=True)
         updates = dict(interp["preference_updates"])
-        lower = text.casefold()
+        # Strict/flexible wording must also come from the user's own words,
+        # not from a quoted passage ("... only wants Staten Island ...").
+        lower = strip_quoted_text(text).casefold()
         flexible_words = re.search(r"\b(?:prefer|preference|flexible|soft|ideally)\b", lower)
         strict_words = re.search(r"\b(?:only|strict(?:ly)?|hard|must be|requirement|required)\b", lower)
         if updates.get("borough") and "borough_enforcement" not in updates:

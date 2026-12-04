@@ -249,10 +249,12 @@ class RuleInterpreter:
             update["avoid_calendar_conflicts"] = True
 
         is_filter_only = update and not re.search(
-            r"\b(?:clean|volunteer|park|meetings?|board|hearing|town halls?|"
-            r"workshop|tutor|pantry|food|garden|plant|protest|rally|civic|"
-            r"orient|train|help|serve|senior|mutual aid|library|river|"
-            r"trail|beach|steward|voter|registration|campaign(?:ing)?)\b", lower)
+            r"\b(?:clean(?:ups?|ing)?|volunteer(?:s|ing)?|parks?|meetings?|boards?|"
+            r"hearings?|town halls?|forums?|workshops?|tutor(?:ing)?|pantr(?:y|ies)|"
+            r"food|gardens?|gardening|plant(?:ing)?|protests?|rall(?:y|ies)|civic|"
+            r"orient(?:ation)?s?|train(?:ing)?|help|serve|senior|mutual aid|"
+            r"librar(?:y|ies)|river|trails?|beach(?:es)?|steward(?:ship)?|voter|"
+            r"registration|campaign(?:ing)?)\b", lower)
 
         if re.search(r"\binstead\b|\bactually\b|\bjust\b|\bonly\b", lower) or is_filter_only:
             reset = False

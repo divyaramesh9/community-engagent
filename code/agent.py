@@ -49,7 +49,125 @@ from style_policy import (NEVER_MIND_MESSAGE, START_OVER_MESSAGE,
 from tools import get_travel_time, get_weather_forecast
 
 MAX_MODEL_CALLS = 2  # one interpretation plus a single corrective retry
+# NOTE: this counts only distinct interpretation *attempts* made by this
+# agent for one user turn (the loop in _interpret() below). It does NOT
+# count Gemini key rotation or transient-HTTP retries performed underneath
+# a single attempt (see gemini_keys.call_with_rotation and the retry loops
+# in gemini_client.py / gemini_interpreter.py) — those are transport-level
+# and invisible here. If every configured key is exhausted,
+# gemini_keys.NoKeyAvailable propagates out of self.interpreter(context)
+# like any other interpreter failure and is caught by the existing
+# `except Exception` below, which converts it to InterpreterUnavailable; no
+# special-casing is needed for it.
 MAX_HISTORY = 10
+LIMITED_MODE_NOTE = ("(Limited mode: the language model is busy, so a simpler backup "
+                     "reader handled this message and may misread complex requests.)")
+
+# --- Deterministic backstops for facts in the user's own words ---------------
+# Added after the live Gemini evaluation (eval_audit/results/live_triage.md):
+# the model sometimes guessed or mis-mapped values the user stated plainly.
+_DAY_NUMBERS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+                "friday": 4, "saturday": 5, "sunday": 6}
+_DAY_NAME = re.compile(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b", re.I)
+_NEGATION = re.compile(
+    r"\b(?:not|no longer|except|other than|instead of|rather than|anymore|any more|cannot)\b"
+    r"|n['\u2019]t\b", re.I)
+_REPLACEMENT_WORDS = re.compile(
+    r"\b(?:instead|following|next|how about|what about|try|move it to|switch to)\b", re.I)
+_VAGUE_TIME = re.compile(
+    r"\b(?:after work|after school|(?:not |nothing )?too late|(?:not |nothing )?too early|"
+    r"later in the day|sometime later)\b", re.I)
+_CLOCK_TIME = re.compile(
+    r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\b(?:noon|midnight)\b", re.I)
+_ENTERTAINMENT = re.compile(
+    r"\b(?:bar|bars|trivia|concerts?|nightlife|night ?clubs?|clubbing|parties|party|"
+    r"movies?|films?|comedy shows?|happy hours?|raves?|sports games?|dj sets?)\b", re.I)
+_CIVIC_WORDS = re.compile(
+    r"\b(?:volunteer\w*|clean\w*|civic|community|meetings?|board|hearings?|town halls?|"
+    r"forums?|workshops?|mutual aid|pantr\w*|food bank|tutor\w*|garden\w*|"
+    r"fundrais\w*|benefit|charity|advocacy|voter|rally|protest)\b", re.I)
+OUT_OF_SCOPE_ENTERTAINMENT = (
+    "I can only help with NYC civic and community engagement events, such as "
+    "volunteering, public meetings, cleanups, and workshops, so I can't look up "
+    "nightlife or entertainment. Would you like me to look for community events instead?")
+_EITHER_BOROUGH = re.compile(r"\beither borough\b", re.I)
+_TRAVEL_ORIGIN = re.compile(
+    r"\b(?:from|starting from|leaving from)\s+(.+?)"
+    r"(?=\s+(?:by|via|using|within|this|next|on|in)\b|[,;.!?]|$)", re.I)
+_ASKS_FOR_INFO = re.compile(
+    r"\bwhich (?:event|one|occurrence|day|borough|time|of these|of them)\b"
+    r"|\bplease (?:specify|clarify|provide|tell me|let me know (?:which|what|where|when))\b"
+    r"|\bcould you (?:please )?(?:clarify|specify|provide|tell me|let me know)\b"
+    r"|\bcan you (?:please )?(?:clarify|specify|tell me)\b", re.I)
+_JUST_AN_OFFER = re.compile(
+    r"\b(?:anything else|would you like me to|do you want me to|can i help|shall i|"
+    r"let me know if|how can i (?:help|assist)|what can i (?:help|do))\b", re.I)
+# A trailing question only counts as a clarification when it asks for a missing
+# detail. Open invitations such as "What are you looking for today?" after a
+# greeting stay ordinary messages.
+_MISSING_DETAIL = re.compile(
+    r"\b(?:which|where|what time|what day|when|starting|location|origin|specify|"
+    r"clarify|proceed|what would you like to (?:do|know))\b", re.I)
+_ASKS_WHICH_EVENT = re.compile(
+    r"\bwhich (?:event|one|occurrence)\b|\bwhat event\b|\brefer(?:ring)? to\b", re.I)
+_TRAVEL_WORDS = re.compile(
+    r"\b(?:how long|get there|getting there|commute|travel|subway|train|bus|bike|walk|"
+    r"drive|far)\b", re.I)
+_WEATHER_WORDS = re.compile(r"\b(?:weather|rain|snow|cold|hot|forecast|temperature)\b", re.I)
+_REFERENCE_WORDS = re.compile(
+    r"\b(?:there|it|that|this|that one|the (?:first|second|third|last) (?:one|event))\b", re.I)
+_TRANSPORT_WORDS = (("subway", "public transit"), ("train", "public transit"),
+                    ("bus", "public transit"), ("transit", "public transit"),
+                    ("bike", "bike"), ("walk", "walk"), ("drive", "car"), ("car", "car"))
+VAGUE_TIME_QUESTION = ("What time works for you? For example, \u201cafter 6 pm\u201d "
+                       "or \u201cbefore 8 pm\u201d.")
+REJECTED_DAY_QUESTION = "Which day would work instead?"
+EITHER_BOROUGH_QUESTION = "Which boroughs should I include?"
+_LOCAL_WORDS = re.compile(r"\b(?:local|nearby|near me|close by|around here|in my area)\b", re.I)
+LOCAL_QUESTION = ("Where are you starting from, or which borough or neighborhood "
+                  "should I look in?")
+
+
+def _named_displayed_event(session, text):
+    """The one displayed occurrence whose title the user's short reply names."""
+    words = re.sub(r"[^a-z0-9 ]", " ", (text or "").casefold()).split()
+    if words[:1] == ["the"]:
+        words = words[1:]
+    if not words or len(words) > 8:
+        return None
+    phrase = " ".join(words)
+    matches = {}
+    for row in session.last_occurrences or []:
+        title = " ".join(re.sub(r"[^a-z0-9 ]", " ", (row.get("title") or "").casefold()).split())
+        if title and (phrase == title or phrase in title or title in phrase):
+            matches.setdefault(title, row)
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _title_named_in(session, text):
+    """The one displayed occurrence whose full title appears in the message."""
+    plain = " ".join(re.sub(r"[^a-z0-9 ]", " ", (text or "").casefold()).split())
+    matches = {}
+    for row in session.last_occurrences or []:
+        title = " ".join(re.sub(r"[^a-z0-9 ]", " ", (row.get("title") or "").casefold()).split())
+        if title and f" {title} " in f" {plain} ":
+            matches.setdefault(title, row)
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _mentioned_weekdays(text):
+    return {_DAY_NUMBERS[m.group(1).lower()] for m in _DAY_NAME.finditer(text or "")}
+
+
+def _asks_user_for_info(message):
+    """A model 'message' that actually asks the user for missing information."""
+    message = (message or "").strip()
+    if not message:
+        return False
+    if _ASKS_FOR_INFO.search(message):
+        return True
+    return (message.endswith("?") and bool(_MISSING_DETAIL.search(message))
+            and not _JUST_AN_OFFER.search(message))
 # How long occurrences from superseded searches stay referenceable. A user who
 # saw a list and returns a few messages later to act on it can still refer to
 # those rows by title or explicit ID. Free-form ordinal/position references stay
@@ -113,6 +231,9 @@ class Session:
             "pending_clarification": self.pending_clarification,
             "pending_relaxation": self.pending_relaxation,
             "last_event_count": len(self.last_event_ids),
+            # Whether an event is currently selected (no publisher content):
+            # lets the model pass "that"/"there"/"it" through as the target.
+            "has_selected_event": self.selected_occurrence_id is not None,
             "pending_calendar_state": (
                 self.pending_calendar.get("state") if self.pending_calendar else None),
             "pending_travel_weather_state": (
@@ -172,6 +293,10 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 "write was confirmed and no provider result was fabricated; "
                 "please try again or rephrase.",
                 trace=trace, error=True)
+        if trace.get("degraded") and not response.get("error"):
+            # Tell the user this turn was read by the backup reader.
+            response["message"] = f"{response['message']}\n\n{LIMITED_MODE_NOTE}"
+            response["degraded"] = True
         trace["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
         if response.get("needs_clarification"):
             trace["termination"] = "clarification_required"
@@ -353,16 +478,17 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             session.citywide = False
 
     def _execute_interpretation(self, session, text, interp, trace):
+        if (interp["action"] in {"calendar", "clarify", "message"}
+                and _informational_calendar_question(text)):
+            return self._reply(
+                "No calendar change happens unless I prepare an exact "
+                "preview and you use the trusted Confirm control. If you "
+                "want me to prepare that change, ask for it directly.",
+                trace=trace)
         if interp["action"] == "preferences":
             trace["workflow"] = "preferences"
             return self._handle_preferences(session, text, interp, trace)
         if interp["action"] == "calendar":
-            if _informational_calendar_question(text):
-                return self._reply(
-                    "No calendar change happens unless I prepare an exact "
-                    "preview and you use the trusted Confirm control. If you "
-                    "want me to prepare that change, ask for it directly.",
-                    trace=trace)
             trace["workflow"] = "calendar"
             return self._handle_calendar(session, interp["calendar"], trace)
         if interp["action"] == "feedback":
@@ -406,15 +532,62 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         }
 
     @staticmethod
-    def _enforce_explicit_search_intent(session, text, interp):
+    def _enforce_explicit_search_intent(session, text, interp, preferences=None):
         """Backstop explicit browse/location intent dropped by the model.
 
         The interpreter remains responsible for nuanced extraction. These
         deterministic repairs only handle facts unambiguously present in the
         user's words: a direct borough constraint, an explicit citywide scope,
         or a generic request to browse civic/community events.
+
+        Further backstops (from the live evaluation): a model reply that asks
+        the user something is treated as a clarification; weekday names are
+        taken from the user's words; vague times, a rejected day with no
+        replacement, and "either borough" are asked about instead of guessed;
+        an explicit "from <place>" supplies the travel origin.
         """
+        if (interp["action"] in {"search", "message"} and session.pending_clarification
+                and not interp.get("filter_updates") and not interp.get("reset")):
+            named = _named_displayed_event(session, text)
+            if named is not None:
+                # Answering "which event?" with an event's name is a choice
+                # among the shown results, not a new search or a claimed action.
+                session.selected_occurrence_id = named["event_id"]
+                interp["action"] = "clarify"
+                interp["clarify"] = (f"What would you like to know about {named['title']}: "
+                                     "travel time, weather, or adding it to your calendar?")
+                interp["query"] = None
+                interp["message"] = None
+                return interp
+        if interp["action"] == "message" and _asks_user_for_info(interp.get("message")):
+            interp["action"] = "clarify"
+            interp["clarify"] = interp["message"]
+            interp["message"] = None
         if interp["action"] not in {"search", "clarify"}:
+            return interp
+        if (interp["action"] == "clarify"
+                and _ASKS_WHICH_EVENT.search(interp.get("clarify") or "")
+                and (_REFERENCE_WORDS.search(text) or _title_named_in(session, text))
+                and (_TRAVEL_WORDS.search(text) or _WEATHER_WORDS.search(text))
+                and (session.last_occurrences or session.selected_occurrence_id is not None)):
+            # The model asked "which event?" about a travel/weather question on
+            # shown results. The backend resolves "there"/"it" from the
+            # selection and asks itself only if the reference is ambiguous.
+            lower = text.casefold()
+            request = {"travel": bool(_TRAVEL_WORDS.search(text)),
+                       "weather": bool(_WEATHER_WORDS.search(text)),
+                       "target": text}
+            for word, method in _TRANSPORT_WORDS:
+                if re.search(rf"\b{word}\b", lower):
+                    request["method"] = method
+                    break
+            return validate_interpretation({"action": "travel_weather",
+                                            "travel_weather": request})
+        if (interp["action"] == "search" and _ENTERTAINMENT.search(text)
+                and not _CIVIC_WORDS.search(text)):
+            # Scope guard: pure nightlife/entertainment is not a civic search.
+            interp.update(action="message", message=OUT_OF_SCOPE_ENTERTAINMENT,
+                          filter_updates={}, remove_filters=set())
             return interp
         if _explicit_citywide_request(text):
             interp["filter_updates"].pop("boroughs", None)
@@ -441,6 +614,49 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             interp["remove_filters"].update(("date_from", "date_to"))
         if correction_wording and ({"date_from", "date_to"} & set(interp["filter_updates"])):
             interp["remove_filters"].add("weekdays")
+        updates = interp["filter_updates"]
+        days = _mentioned_weekdays(text)
+        negated = bool(_NEGATION.search(text))
+        if days and not negated and "weekdays" in updates and set(updates["weekdays"] or ()) != days:
+            # e.g. "show meetings Sunday" mapped to weekdays [0] (Monday).
+            updates["weekdays"] = tuple(sorted(days))
+        if interp["action"] == "search":
+            new_days = set(updates.get("weekdays") or ())
+            is_exclusion = len(new_days) >= 5 and not new_days & days
+            if (len(days) == 1 and negated and not _REPLACEMENT_WORDS.search(text)
+                    and not is_exclusion):
+                # "Saturday doesn't work anymore": drop it and ask, don't guess.
+                updates.pop("weekdays", None)
+                interp["remove_filters"].add("weekdays")
+                interp["action"], interp["clarify"] = "clarify", REJECTED_DAY_QUESTION
+            elif _VAGUE_TIME.search(text) and not _CLOCK_TIME.search(text):
+                # "after work" / "nothing too late": the user gave no time.
+                updates.pop("start_time_from", None)
+                updates.pop("start_time_to", None)
+                interp["action"], interp["clarify"] = "clarify", VAGUE_TIME_QUESTION
+            elif (_LOCAL_WORDS.search(text) and not _mentions_borough(text)
+                  and not updates.get("boroughs") and not updates.get("location")
+                  and not session.filters.get("boroughs") and not session.filters.get("location")
+                  and not (interp.get("travel") or {}).get("origin")
+                  and not session.travel.get("origin")):
+                # "something local" with no place: ask where, don't search citywide.
+                interp["action"], interp["clarify"] = "clarify", LOCAL_QUESTION
+            elif _EITHER_BOROUGH.search(text) and not _mentions_borough(text):
+                updates.pop("boroughs", None)
+                interp["action"], interp["clarify"] = "clarify", EITHER_BOROUGH_QUESTION
+        travel_limit = updates.get("max_travel_minutes") or session.filters.get("max_travel_minutes")
+        if (interp["action"] == "search" and travel_limit
+                and not (interp.get("travel") or {}).get("origin")
+                and not session.travel.get("origin")):
+            origin = _TRAVEL_ORIGIN.search(text)
+            if origin and origin.group(1).strip(" ,.;?"):
+                interp.setdefault("travel", {})["origin"] = origin.group(1).strip(" ,.;?")
+        saved_method = (preferences or {}).get("transport_mode")
+        if (interp["action"] == "search" and travel_limit and saved_method
+                and not (interp.get("travel") or {}).get("method")
+                and not session.travel.get("method")):
+            # A saved "I usually take transit" applies to a later travel limit.
+            interp.setdefault("travel", {})["method"] = saved_method
         interp["remove_filters"] -= set(interp["filter_updates"])
         if _generic_browse_request(text):
             interp["action"] = "search"
@@ -459,6 +675,13 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             model_started = time_module.monotonic()
             try:
                 raw = self.interpreter(context)
+                reader = getattr(self.interpreter, "last_reader", None)
+                if reader:
+                    trace.setdefault("readers", []).append(reader)
+                    if reader == "rule_fallback":
+                        trace["degraded"] = True
+                        trace["fallback_cause"] = getattr(
+                            self.interpreter, "last_fallback_cause", None)
             except InterpretationError:
                 raise
             except Exception as error:
@@ -474,8 +697,13 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 interp = validate_interpretation(raw)
                 checks = interp.get("tasks") if interp["action"] == "multi" else [interp]
                 interp_checks = []
+                known_prefs = dict(context.get("preferences") or {})
                 for task in checks:
-                    task = self._enforce_explicit_search_intent(session, text, task)
+                    if task["action"] == "preferences":
+                        known_prefs.update(task.get("preference_updates") or {})
+                for task in checks:
+                    task = self._enforce_explicit_search_intent(
+                        session, text, task, preferences=known_prefs)
                     if (task["action"] == "search"
                             and not self._effective_query(session, task)):
                         raise InterpretationError(
