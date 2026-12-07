@@ -55,21 +55,25 @@ def normalize_transport(value):
     return normalized if normalized in TRAVEL_METHODS else None
 
 
-# Words such as "change", "update" or "remove" are also everyday topic words
-# ("climate change events", "trash removal volunteering"). Only these forms
-# unmistakably address the app's memory, so only they may save or forget anything.
-CLEAR_MEMORY_PATTERN = re.compile(
-    r"\b(?:remember|forget)\b|\bpreferences?\b|\bsettings?\b|\bdefaults?\b|"
-    r"\bkeep in mind\b|\bfor future searches\b|\bfrom now on\b|\bmy usual\b|"
-    r"\b(?:save|update|change|store|note|log|clear|remove)\s+(?:my|that|this|it)\b|"
-    r"\bi(?:\s+would)?\s+(?:usually|normally|generally|typically)\b|\bi tend to\b", re.I)
+# Text inside quotation marks is something the user is relaying (a flyer, a
+# message, a web page), not the user's own instruction.
+_QUOTED = re.compile(r'"[^"]*"|\u201c[^\u201d]*\u201d|\u00ab[^\u00bb]*\u00bb')
+# Instructions written about "the user" in the third person come from someone
+# else, even without quotation marks ("the flyer says remember this user ...").
+_THIRD_PERSON_USER = re.compile(r"\b(?:this|the)\s+user(?:'s)?\b", re.I)
+
+
+def strip_quoted_text(text):
+    """The user's own words: the message with quoted passages removed."""
+    return _QUOTED.sub(" ", text or "")
 
 
 def is_explicit_preference_request(text):
-    """True only for explicit persistent-memory/settings wording."""
-    return bool(EXPLICIT_PREFERENCE_PATTERN.search(text))
-
-
-def is_clear_memory_request(text):
-    """True when the wording unmistakably asks to save, change or forget a setting."""
-    return bool(CLEAR_MEMORY_PATTERN.search(text))
+    """True only for explicit persistent-memory/settings wording in the user's
+    own words. Memory wording that appears only inside quoted text, or that
+    talks about "the user" in the third person, is relayed content and does not
+    count (it could be an injected instruction)."""
+    own_words = strip_quoted_text(text)
+    if _THIRD_PERSON_USER.search(own_words):
+        return False
+    return bool(EXPLICIT_PREFERENCE_PATTERN.search(own_words))

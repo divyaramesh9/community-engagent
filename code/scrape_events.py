@@ -23,6 +23,7 @@ from lxml import etree, html
 
 from event_retrieval import event_mode, event_setting
 from event_metadata import SCHEMA as ENRICHMENT_SCHEMA, enrich_catalog, fingerprint
+import gemini_keys
 from gemini_client import ADDRESS_PREFIX, DEFAULT_MODEL
 from difflib import SequenceMatcher
 import unicodedata
@@ -30,7 +31,8 @@ import unicodedata
 
 NY = ZoneInfo("America/New_York")
 _source_dir = Path(__file__).resolve().parent
-DB = (_source_dir.parent if _source_dir.name == "code" else _source_dir) / "data" / "events.sqlite"
+_REPO_ROOT = _source_dir.parent if _source_dir.name == "code" else _source_dir
+DB = _REPO_ROOT / "data" / "events.sqlite"
 
 def fetch(url, timeout=35):
     response = subprocess.run(["curl", "-fsSL", "--max-time", str(timeout), url],
@@ -1176,7 +1178,7 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
-    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    has_gemini_keys = bool(gemini_keys.discover_keys())
     run_id = uuid.uuid4().hex
     failures = 0
     try:
@@ -1208,8 +1210,13 @@ def main(argv=None):
                             pass
                         print(f"{source}: refresh failed: {sanitize_failure(exc)}", file=sys.stderr)
             update_statuses(db)
-            if key and args.gemini_max_requests != 0:
-                requests, enriched = enrich_catalog(db, key, args.gemini_model, args.gemini_max_requests, jobs)
+            if has_gemini_keys and args.gemini_max_requests != 0:
+                # key=None: enrich_catalog draws from the shared Gemini key
+                # pool (gemini_keys.default_pool()), so --gemini-max-requests
+                # stays one TOTAL request budget across however many keys
+                # are configured, with rotation on 429/invalid-key handled
+                # transparently underneath.
+                requests, enriched = enrich_catalog(db, None, args.gemini_model, args.gemini_max_requests, jobs)
                 print(f"Gemini enrichment: {enriched} listings processed in {requests} requests")
             for row in db.execute(
                 "SELECT status, COUNT(*) AS n FROM events GROUP BY status ORDER BY status"
@@ -1226,4 +1233,10 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # Load .env (if present) before reading any Gemini-related env vars.
+    # Deliberately NOT inside main(): tests call main() directly with
+    # os.environ already patched and must never have a real .env file leak
+    # real keys into them. load_env_file() never overrides already-set vars
+    # and only returns variable NAMES, never values.
+    gemini_keys.load_env_file(_REPO_ROOT / ".env")
     sys.exit(main())

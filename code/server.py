@@ -6,11 +6,12 @@ Uses only the standard library. Run from the repository root:
         [--interpreter rule|gemini] [--user-db PATH] [--db PATH]
         [--no-event-weather]
 
-Environment: GEMINI_API_KEY selects the model interpreter when present;
-GOOGLE_MAPS_API_KEY enables live travel/weather checks. Both are optional.
-GOOGLE_OAUTH_CLIENT_ID (optional, a public OAuth "Web application" client ID)
-lets the browser connect the user's Google Calendar; the token never reaches
-this server.
+Environment: one or more Gemini API keys (GEMINI_API_KEY, GEMINI_API_KEY_<n>
+for n=1,2,3..., and/or comma-separated GEMINI_API_KEYS — see gemini_keys.py)
+select the model interpreter when present and rotate automatically on
+rate limits or invalid keys; GOOGLE_MAPS_API_KEY enables live travel/weather
+checks. All are optional. A .env file at the repo root is loaded on startup
+(never overriding already-set variables); see .env.example.
 
 Security boundary: this is still a single-user local demo, not production
 authentication. The server issues a random bearer session plus a CSRF token to
@@ -147,9 +148,9 @@ def main():
         from interpreter import RuleInterpreter
         interpreter = RuleInterpreter(None)
     elif args.interpreter == "gemini":
-        from interpreter import GeminiInterpreter
+        from interpreter import GeminiInterpreter, RuleInterpreter
         try:
-            interpreter = GeminiInterpreter()
+            interpreter = GeminiInterpreter(fallback=RuleInterpreter(None))
         except ValueError as error:
             parser.error(str(error))
     else:
@@ -191,6 +192,7 @@ def main():
         "ranker": ranker_name,
         "interpreter": "gemini" if isinstance(
             agent.interpreter, interp_mod.GeminiInterpreter) else "rule fallback",
+        "models": getattr(agent.interpreter, "models", None),
         "verify": not args.no_verify,
         "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
         "google_client_id": os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip() or None,
@@ -551,4 +553,11 @@ def main():
 
 
 if __name__ == "__main__":
+    # Load .env (if present) before reading any Gemini-related env vars.
+    # Deliberately NOT inside main(): tests that call main()-adjacent
+    # helpers with os.environ already patched must never have a real .env
+    # file leak real keys into them. load_env_file() never overrides
+    # already-set vars and only returns variable NAMES, never values.
+    import gemini_keys
+    gemini_keys.load_env_file(ROOT / ".env")
     main()
