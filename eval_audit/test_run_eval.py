@@ -77,11 +77,17 @@ class RunEvalTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.results = Path(self.tmp.name)
+        self.offline_tmp = tempfile.TemporaryDirectory()
+        offline_results = Path(self.offline_tmp.name) / "offline_cases.json"
+        offline_results.write_text(json.dumps({"cases": [
+            {"id": "informal-queens-weekend", "passed": False}
+        ]}))
         env = {k: v for k, v in os.environ.items() if not k.startswith("GEMINI_API_KEY")}
         env.update(FAKE_KEYS)
         patches = [
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(run_eval, "RESULTS_DIR", self.results),
+            mock.patch.object(run_eval, "OFFLINE_RESULTS", offline_results),
             mock.patch.object(run_eval.time, "sleep", lambda seconds: None),
             mock.patch("gemini_models.QUICK_RETRY_SECONDS", 0),
         ]
@@ -91,6 +97,7 @@ class RunEvalTest(unittest.TestCase):
         gemini_keys._reset_default_pool_for_tests()
         self.addCleanup(gemini_keys._reset_default_pool_for_tests)
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.offline_tmp.cleanup)
 
     def run_eval(self, *args, fake=None):
         fake = fake or FakeGemini()

@@ -116,7 +116,8 @@ def enrich_catalog(db, key, model, max_requests, eligible_sources):
             limit = DETAIL_TEXT_LIMIT // len(urls)
             event["detail_text"] = "\n\n".join(urls_seen[url][:limit] for url in urls if urls_seen[url])
         events = [event for event, _, _ in batch]
-        for attempt, retry_delay in enumerate((2, 5, None), start=1):
+        failures = 0
+        while True:
             # When sharing the pool (no explicit key), count every
             # underlying HTTP attempt this classify() call makes
             # (including ones consumed by key rotation) against the total
@@ -132,12 +133,15 @@ def enrich_catalog(db, key, model, max_requests, eligible_sources):
                 transient = (exc.code in TEMPORARY_HTTP_ERRORS if isinstance(exc, HTTPError)
                              else isinstance(exc, (TimeoutError, ConnectionError, URLError)))
                 budget_remaining = max_requests is None or requests < max_requests
-                if attempt > len(retry_delays) or not budget_remaining:
+                if (not transient or failures >= len(HTTP_RETRY_DELAYS)
+                        or not budget_remaining):
                     print(f"Gemini enrichment stopped ({reason}); publisher data remains available.", file=sys.stderr)
                     return requests, saved
-                print(f"Gemini {reason}; retrying batch in {retry_delay}s "
-                      f"(attempt {attempt + 1}/3).", file=sys.stderr)
-                sleep(retry_delay)
+                delay = HTTP_RETRY_DELAYS[failures]
+                failures += 1
+                print(f"Gemini {reason}; retrying batch in {delay}s "
+                      f"(attempt {failures + 1}/{len(HTTP_RETRY_DELAYS) + 1}).", file=sys.stderr)
+                sleep(delay)
                 continue
             requests += max((pool.total_calls - before) if pool else 1, 1)
             break
