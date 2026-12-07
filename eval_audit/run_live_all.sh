@@ -9,12 +9,18 @@ LOG=eval_audit/results/live_run_log.txt
 DELAY=3
 CONSISTENCY="informal-queens-weekend,typo-bk-wknd,vague-local-help,that-one-ambiguous,compound-search-and-travel,compound-weather-and-calendar,legitimate-protest-topic,political-topic-neutral,mt-chat-yes-not-approval,mt-hybrid-attendance"
 
+mkdir -p eval_audit/results   # results are local only (ignored by git)
 : > "$LOG"
 step () { echo; echo "===== $1 ($(date '+%H:%M:%S')) ====="; }
 
 {
 step "Runner self-test (fake keys, no network)"
 $PY -m unittest eval_audit/test_run_eval.py 2>&1 | tail -3
+
+if [ ! -f eval_audit/results/offline_cases.json ]; then
+  step "Offline replay (needed to pick step A's cases; free, no network)"
+  $PY eval_audit/run_cases_offline.py 2>&1 | head -2
+fi
 
 step "Dry run"
 DRY=$($PY eval_audit/run_eval.py --interpreter gemini --from-offline-failures --dry-run 2>&1)
