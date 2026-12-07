@@ -21,6 +21,14 @@ SETTINGS = {"indoor", "outdoor"}
 PREFERENCE_KEYS = {
     "interests", "borough", "borough_enforcement", "origin",
     "transport_mode", "max_travel_minutes", "avoid_calendar_conflicts",
+    "attendance_mode", "availability",
+}
+
+# Saved "when are you free" choices and the search filters each one stands for.
+AVAILABILITY_FILTERS = {
+    "weekends": {"weekdays": [5, 6]},
+    "weekday_evenings": {"weekdays": [0, 1, 2, 3, 4], "start_time_from": "17:00"},
+    "daytime": {"start_time_from": "08:00", "start_time_to": "17:00"},
 }
 
 CALENDAR_OPERATIONS = {"add_event", "add_busy", "edit", "remove"}

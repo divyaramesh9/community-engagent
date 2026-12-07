@@ -28,14 +28,17 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import subprocess
 import sys
+import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from agent import Agent, PREFERENCE_KEYS, validate_preference_updates
+from agent import Agent, PREFERENCE_KEYS, flatten_occurrences, validate_preference_updates
 import calendar_approval
+import event_media
 from scrape_events import catalog_freshness, prepare_database
 from event_retrieval import DB_PATH as EVENT_DB_PATH, NY, LexicalRanker
 from subway_stations import station_options
@@ -139,6 +142,7 @@ def main():
         "--no-event-weather", action="store_true",
         help="do not prefetch occurrence weather onto search-response event cards")
     args = parser.parse_args()
+    event_media.configure(args.db)
 
     if args.interpreter == "rule":
         from interpreter import RuleInterpreter
@@ -179,6 +183,8 @@ def main():
     store = agent.store
     calendar = agent.calendar_tools
     sessions = {}
+    MAX_SESSIONS = 200   # in-memory demo sessions; the oldest are dropped first
+    MAX_SHOWN = 600      # event rows remembered per browser session
     import interpreter as interp_mod
     status = {
         "catalog": str(args.db) + (" (missing!)" if not args.db.exists() else ""),
@@ -189,10 +195,46 @@ def main():
         "models": getattr(agent.interpreter, "models", None),
         "verify": not args.no_verify,
         "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
+        "google_client_id": os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip() or None,
         "provider_outage_demo": args.simulate_provider_outage or None,
         "event_weather": agent.search_tools.include_event_weather,
         "startup_ms": startup_ms,
     }
+
+    # Catalog re-scrape started from the Status page. It runs the same command as the
+    # scheduled refresh in a child process; scrape_events' own lock file stops an
+    # overlap with a cron run, and this flag stops two from this server.
+    refresh_state = {"running": False, "started_at": None, "finished_at": None,
+                     "exit_code": None, "result": None}
+    refresh_guard = threading.Lock()
+
+    def refresh_snapshot():
+        with refresh_guard:
+            return dict(refresh_state)
+
+    def run_refresh():
+        command = [sys.executable, str(Path(__file__).resolve().parent / "scrape_events.py"),
+                   "--db", str(args.db), "--gemini-max-requests", "0"]
+        try:
+            code = subprocess.run(command, cwd=ROOT, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=15 * 60).returncode
+        except subprocess.TimeoutExpired:
+            code = None
+        except OSError:
+            code = -1
+        result = {0: "ok", 1: "partial", 2: "busy"}.get(code, "timeout" if code is None else "failed")
+        with refresh_guard:
+            refresh_state.update(running=False, finished_at=datetime.now().astimezone().isoformat(),
+                                 exit_code=code, result=result)
+
+    def start_refresh():
+        with refresh_guard:
+            if refresh_state["running"]:
+                return False
+            refresh_state.update(running=True, started_at=datetime.now().astimezone().isoformat(),
+                                 finished_at=None, exit_code=None, result=None)
+        threading.Thread(target=run_refresh, name="catalog-refresh", daemon=True).start()
+        return True
 
     def new_chat_session(record, title=None):
         """Create one isolated conversation inside a browser session.
@@ -215,10 +257,36 @@ def main():
     def new_session():
         sid = secrets.token_urlsafe(24)
         record = {"csrf": secrets.token_urlsafe(32),
-                  "chats": {}, "chat_meta": []}
+                  "chats": {}, "chat_meta": [], "shown": {}}
+        while len(sessions) >= MAX_SESSIONS:
+            sessions.pop(next(iter(sessions)))
         sessions[sid] = record
         new_chat_session(record)
         return sid, record
+
+    def remember_shown(record, response):
+        """Keep the server's own copy of every event row shown to this browser.
+
+        Buttons on Today's picks, "See all picks" or an earlier chat can then act
+        on an event the person can see even after a newer search replaced the
+        chat's current list. Rows come from responses built here, never from the browser.
+        """
+        shown = record.setdefault("shown", {})
+        for row in flatten_occurrences((response or {}).get("events") or []):
+            if type(row.get("event_id")) is int:
+                shown.pop(row["event_id"], None)
+                shown[row["event_id"]] = row
+        while len(shown) > MAX_SHOWN:
+            shown.pop(next(iter(shown)))
+
+    def shown_to(record, session, event_id):
+        """The row for an event this browser can see, or None."""
+        if type(event_id) is not int:
+            return None
+        if event_id in session.last_event_ids:
+            return next((row for row in session.last_occurrences
+                         if row.get("event_id") == event_id), None) or {"event_id": event_id}
+        return (record.get("shown") or {}).get(event_id)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype="application/json"):
@@ -227,6 +295,18 @@ def main():
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _send_file(self, file, ctype):
+            data = file.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            # Images only: an SVG opened directly still cannot run script or load anything.
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
             self.end_headers()
             self.wfile.write(data)
 
@@ -274,6 +354,11 @@ def main():
                 return self._send(200, PAGE, "text/html; charset=utf-8")
             if path == "/api/health":
                 return self._send(200, status)
+            if path.startswith("/media/"):
+                found = event_media.media_file(path)
+                if found is None:
+                    return self._send(404, {"error": "not found"})
+                return self._send_file(*found)
             if path == "/api/subway-stations":
                 return self._send(200, {"stations": [
                     {"label": label, "value": value}
@@ -288,6 +373,8 @@ def main():
                 return self._send(200, {"entries": local_entries(store)})
             if path == "/api/freshness":
                 return self._send(200, catalog_freshness(args.db))
+            if path == "/api/refresh":
+                return self._send(200, refresh_snapshot())
             if path == "/api/chats":
                 return self._send(200, {"chats": [
                     {"chat_id": meta["chat_id"], "title": meta["title"]}
@@ -321,6 +408,19 @@ def main():
             if record is None:
                 return self._deny()
 
+            if path == "/api/refresh":
+                started = start_refresh()
+                return self._send(202 if started else 409, dict(refresh_snapshot(), started=started))
+
+            if path == "/api/picks":
+                # Today's picks: built from the saved profile alone, outside every chat.
+                try:
+                    response = agent.recommend_picks()
+                except Exception:
+                    return self._send(500, {"message": "Today's picks couldn't load.", "error": True})
+                remember_shown(record, response)
+                return self._send(200, response)
+
             if path == "/api/chats":
                 chat_id = new_chat_session(record, body.get("title"))
                 meta = record["chat_meta"][-1]
@@ -345,9 +445,16 @@ def main():
                     meta["title"] = first_message[:42] + ("…" if len(first_message) > 42 else "")
                     meta["titled"] = True
                     response["chat_title"] = meta["title"]
+                remember_shown(record, response)
                 return self._send(200, response)
 
             if path == "/api/reset":
+                pending = session.pending_preview or {}
+                if pending.get("preview_id"):
+                    try:
+                        calendar.cancel_calendar_preview(pending["preview_id"])
+                    except Exception:
+                        pass
                 record["chats"][chat_id] = agent.new_session()
                 return self._send(200, {"ok": True})
 
@@ -370,10 +477,14 @@ def main():
                 try:
                     event_id = body.get("event_id")
                     reaction = body.get("reaction")
-                    if type(event_id) is not int or event_id not in session.last_event_ids:
+                    if shown_to(record, session, event_id) is None:
                         raise ValueError("choose an occurrence currently shown in the results")
-                    if reaction not in {"like", "dismiss"}:
-                        raise ValueError("reaction must be like or dismiss")
+                    if reaction not in {"like", "dismiss", "unlike", "undismiss"}:
+                        raise ValueError("reaction must be like, dismiss, unlike or undismiss")
+                    if reaction in {"unlike", "undismiss"}:
+                        (store.clear_like if reaction == "unlike" else store.clear_dismissal)(event_id)
+                        return self._send(200, {"ok": True,
+                                                "feedback": store.get_event_feedback().get(event_id)})
                     action_id = body.get("action_id")
                     if reaction == "dismiss" and (not isinstance(action_id, str) or not action_id.strip()):
                         raise ValueError("dismissal requires a stable action_id")
@@ -386,9 +497,18 @@ def main():
 
             if path == "/api/calendar/propose_add":
                 event_id = body.get("event_id")
-                if type(event_id) is not int or event_id not in session.last_event_ids:
+                row = shown_to(record, session, event_id)
+                if row is None:
                     return self._send(400, {"error": "choose an occurrence currently shown in the results"})
-                return self._send(200, agent.propose_event_occurrence(session, event_id))
+                known = None if event_id in session.last_event_ids else row
+                return self._send(200, agent.propose_event_occurrence(session, event_id, known))
+
+            if path == "/api/calendar/propose_remove":
+                entry_id = body.get("entry_id")
+                if type(entry_id) is not int or not any(
+                        e["entry_id"] == entry_id for e in store.list_calendar_entries()):
+                    return self._send(400, {"error": "choose an entry that is on your calendar"})
+                return self._send(200, agent.propose_entry_removal(session, entry_id))
 
             if path == "/api/calendar/cancel":
                 preview_id = str(body.get("preview_id") or "")

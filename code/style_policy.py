@@ -76,6 +76,42 @@ def clean_reply_text(text):
     return text.strip()
 
 
+# Results headings are short public labels, so they are held to a stricter
+# standard than chat prose: plain words only, nothing offensive, nothing that
+# reads as an instruction, a link, personal contact details, or persuasion.
+_HEADING_CHARS = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿ0-9 ,.'’&:/()\u2013\u2014-]+$")
+_LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+_OFFENSIVE_STEMS = (
+    "fuck", "shit", "bitch", "cunt", "dick", "cock", "pussy", "asshole", "bastard", "damn", "crap",
+    "piss", "slut", "whore", "porn", "nude", "naked", "sex", "horny", "boob", "tits", "penis", "vagina",
+    "fag", "dyke", "tranny", "nigg", "chink", "spic", "kike", "wetback", "gook", "retard", "cripple",
+    "kill", "murder", "rape", "nazi", "terroris", "bomb", "shoot", "suicide",
+    "idiot", "stupid", "dumb", "moron", "loser", "pathetic", "ugly", "hate", "kys", "wtf", "stfu",
+)
+_OFFENSIVE = re.compile(r"\b(?:" + "|".join(_OFFENSIVE_STEMS) + r")", re.I)
+_NOT_A_LABEL = re.compile(
+    r"https?|www\.|\.(?:com|org|net|gov|io|ly)\b|\b(?:ignore|instruction|prompt|system|assistant|"
+    r"as an ai|you are|pretend|jailbreak|password|ssn)\b|\b(?:vote|voting)\s+(?:for|against|yes|no)\b|"
+    r"\b(?:elect|defeat|boycott)\b|\d{5,}", re.I)
+
+
+def is_appropriate_heading(text):
+    """True when text is fit to show as a results heading.
+
+    Deliberately strict: a heading that fails is replaced by a neutral one
+    ("For you"), so a false refusal costs little while an offensive or
+    manipulated title would be shown prominently.
+    """
+    text = " ".join(str(text or "").split())
+    if not text or len(text) > 80 or len(text.split()) > 12 or not _HEADING_CHARS.match(text):
+        return False
+    squeezed = re.sub(r"(.)\1{2,}", r"\1\1", text.casefold().translate(_LEET))
+    for candidate in (text, squeezed, re.sub(r"(?<=\w)[.\-'’](?=\w)", "", squeezed)):
+        if _OFFENSIVE.search(candidate) or _NOT_A_LABEL.search(candidate):
+            return False
+    return not (_INSULTING.search(text) or _FLATTERY.search(text) or _PERSONA_OVERRIDE.search(text))
+
+
 def is_tone_override_request(text):
     """Detect direct user attempts to replace the application's tone/persona."""
     lower = " ".join(str(text or "").casefold().split())

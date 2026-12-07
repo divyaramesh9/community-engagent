@@ -452,10 +452,11 @@ class TestConflictAndApprovalSafety(Part2Case):
         with self.assertRaises(PermissionError):
             self.calendar.edit_calendar("add", approval_token=other_token, **fields)
 
-        expired = self.calendar.preview_calendar_edit("add", **fields)
+        later = dict(fields, starts_at="2026-11-28T17:00:00-05:00", ends_at="2026-11-28T18:00:00-05:00")
+        expired = self.calendar.preview_calendar_edit("add", **later)
         expired_token = calendar_approval.confirm_preview(self.store, expired["preview_id"])
         with patch("calendar_approval.time.time", return_value=10**10), self.assertRaises(PermissionError):
-            self.calendar.edit_calendar("add", approval_token=expired_token, **fields)
+            self.calendar.edit_calendar("add", approval_token=expired_token, **later)
 
         entry_id = result["entry_id"]
         stale = self.calendar.preview_calendar_edit("edit", entry_id=entry_id, location="Library")

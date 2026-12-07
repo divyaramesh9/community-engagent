@@ -15,6 +15,7 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from dateutil.parser import parse
@@ -80,6 +81,28 @@ def pages(url):
         url = urljoin(url, links[0]) if links else None
 
 
+def image_in(node, base):
+    """The first real picture a listing shows (lazy-loaded or not), as an absolute URL."""
+    if node is None:
+        return None
+    for src in node.xpath('.//img/@data-src | .//img/@data-image | .//img/@src'):
+        url = urljoin(base, src.strip())
+        if (urlsplit(url).scheme in {"http", "https"}
+                and not re.search(r"\.svg(\?|$)|spacer|placeholder|blank\.gif|logo|icon", url, re.I)):
+            return url
+    return None
+
+
+def structured_image(event):
+    """schema.org Event.image, which may be a URL, a list of them, or an ImageObject."""
+    image = event.get("image")
+    if isinstance(image, list):
+        image = image[0] if image else None
+    if isinstance(image, dict):
+        image = image.get("url")
+    return image if isinstance(image, str) and image.startswith(("http://", "https://")) else None
+
+
 def record(title, url, day, kind, **fields):
     return dict(title=title, source_url=url, start_date=parse(day).date().isoformat(),
                 event_type=kind, **fields)
@@ -136,7 +159,8 @@ def squarespace(url, source, borough):
         yield record(title,urljoin(url,link.get("href")),times[0].get("datetime"),
                      category(title,"community_event"), description=desc,organizer=source,
                      start_time=clock(start),end_time=clock(end),end_date=times[-1].get("datetime")[:10],
-                     location_text=first(card,cls("eventlist-meta-address")),borough=borough, **card_fields(card, url))
+                     location_text=first(card,cls("eventlist-meta-address")),borough=borough,
+                     image_url=image_in(card, url), **card_fields(card, url))
 
 
 def council(url, source, borough):
@@ -198,7 +222,7 @@ def board(url, source, borough):
                          **structured_place(e, url),
                          start_time=e["startDate"][11:16] or None,end_time=(e.get("endDate") or "")[11:16] or None,
                          end_date=(e.get("endDate") or "")[:10] or None,
-                         status=status)
+                         status=status, image_url=structured_image(e))
 
 
 def hope_detail_fields(url):
@@ -234,7 +258,7 @@ def hope(url, source, borough):
                          description=("Serving: " + ", ".join(text(a) for a in card.xpath(cls("field--name-field-populations")+"//a"))) if card.xpath(cls("field--name-field-populations")+"//a") else None,
                          key=link.get("href")+"|"+day+"|"+hours[0], organizer=first(card,cls("affiliate")),
                          start_time=clock(hours[0]), end_time=clock(hours[1]) if len(hours)>1 else None,
-                         location_text=place,borough=place, **card_fields(card, url))
+                         location_text=place,borough=place, image_url=image_in(card, url), **card_fields(card, url))
             pending.append((detail_url, row))
     details = detail_fields_by_url((url for url, _row in pending), hope_detail_fields)
     for detail_url, row in pending:
@@ -318,7 +342,8 @@ def library(url,source,borough):
             dt = datetime.strptime("".join(stamp.groups()),"%Y%m%d%I%M%p")
             yield record(text(link),urljoin(url,link.get("href")),dt.date().isoformat(),
                          category(text(link),"civic_engagement"),start_time=dt.strftime("%H:%M"),borough=borough,
-                         description=first(card,'./p[last()]'),location_text=first(card,cls("location")), **card_fields(card, url))
+                         description=first(card,'./p[last()]'),location_text=first(card,cls("location")),
+                         image_url=image_in(card.getparent(), url), **card_fields(card, url))
 
 
 def bronx(url,source,borough):
@@ -335,7 +360,8 @@ def bronx(url,source,borough):
                          organizer=source,borough=borough,location_text=fields.get("location"),
                          street_address=fields.get("address"), venue_name=fields.get("venue"),
                          description=next(iter(doc.xpath('//meta[@property="og:description"]/@content')),None),
-                         start_time=clock(fields.get("start time")),end_time=clock(fields.get("end time")))
+                         start_time=clock(fields.get("start time")),end_time=clock(fields.get("end time")),
+                         image_url=next(iter(doc.xpath('//meta[@property="og:image"]/@content')), None))
 
 
 def senate(url,source,borough):
@@ -918,16 +944,67 @@ def enrich(row, source=None):
     return row
 
 
+EVENT_IMAGE_TYPES = ((b"\xff\xd8\xff", ".jpg"), (b"\x89PNG", ".png"), (b"GIF8", ".gif"), (b"RIFF", ".webp"))
+EVENT_IMAGE_MAX_BYTES = 3 * 1024 * 1024
+
+
+def event_image_dir(db):
+    """Per-event photos live next to the catalog file, where the server looks for them."""
+    row = db.execute("PRAGMA database_list").fetchone()
+    return Path(row[2]).resolve().parent / "event_images" if row and row[2] else None
+
+
+def download_event_image(folder, event_id, url):
+    """Save one listing photo as <event_id>.<ext>; anything that is not a raster image is dropped."""
+    if any((folder / f"{event_id}{suffix}").exists() for _magic, suffix in EVENT_IMAGE_TYPES):
+        return False
+    if urlsplit(url).scheme not in {"http", "https"}:
+        return False
+    request = Request(url, headers={"User-Agent": "community-engagent-media/1.0 (event card images)", "Accept": "image/*"})
+    with urlopen(request, timeout=15) as response:
+        data = response.read(EVENT_IMAGE_MAX_BYTES + 1)
+    if len(data) > EVENT_IMAGE_MAX_BYTES:
+        return False
+    suffix = next((s for magic, s in EVENT_IMAGE_TYPES if data.startswith(magic)), None)
+    if suffix == ".webp" and data[8:12] != b"WEBP":
+        suffix = None
+    if not suffix:
+        return False
+    partial = folder / f".{event_id}{suffix}.part"
+    partial.write_bytes(data)
+    partial.replace(folder / f"{event_id}{suffix}")
+    return True
+
+
+def store_event_images(db, images):
+    """Download listing photos after the catalog commit, so a slow image never holds the write lock."""
+    folder = event_image_dir(db)
+    if folder is None or not images:
+        return 0
+
+    def one(pair):
+        try:
+            return download_event_image(folder, *pair)
+        except (OSError, ValueError):
+            return False
+
+    folder.mkdir(exist_ok=True)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        return sum(pool.map(one, images))
+
+
 def save(db, source, records):
     now = datetime.now(NY)
     stamp = now.isoformat(timespec="seconds")
     seen = set()
     dates = []
+    images = {}
 
     with db:
         db.execute("BEGIN IMMEDIATE")
         for original in records:
             row = enrich(original, source)
+            image = row.pop("image_url", None)
             url = row.pop("source_url")
             key = row.pop("key", url)
             if key in seen:
@@ -1001,6 +1078,8 @@ def save(db, source, records):
                 """,
                 (source, key, event_id, url, stamp, status, int(authoritative)),
             )
+            if image:
+                images.setdefault(event_id, image)
 
         if source in UPCOMING_CALENDARS and dates:
             # The last visible date may be a partial page. Only reconcile
@@ -1019,6 +1098,7 @@ def save(db, source, records):
                    WHERE source_name = ? AND source_occurrence_key = ?""",
                 [(source, r[0]) for r in previous if r[0] not in seen],
             )
+    store_event_images(db, list(images.items()))
     return len(seen)
 
 

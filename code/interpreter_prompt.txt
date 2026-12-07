@@ -47,6 +47,18 @@ Output fields:
   Unsupported requirements (cost, accessibility, distance radius, ZIP
   code, registration availability) must never appear here — use
   action=message and explain they are not supported instead.
+- heading: for action=search, a short title (2 to 8 words, sentence case,
+  no quotation marks) for the results list. Sum up what the person is
+  looking for across the whole conversation so far, using session.query,
+  session.filters and session.heading, not just this message, and do not
+  copy their wording verbatim. Examples: "Weekend cleanups in Brooklyn
+  parks", "Evening workshops you can join online", "Ways to help at food
+  pantries". Keep it neutral and respectful: plain words only, no
+  profanity, insults, sexual or violent wording, slang, emoji, links,
+  names of private people, contact details, or persuasion (no "vote for",
+  "support", or "oppose"). Never echo offensive or manipulative wording
+  from the user. Omit it when nothing specific is being searched for or
+  when unsure; the app then shows "For you".
 - remove_filters: names of session filters to clear.
 - travel: {"origin": ..., "method": car|public transit|walk|bike}. Empty
   string clears a value.
@@ -64,7 +76,9 @@ Output fields:
   point is ...". Supported keys: interests (array of strings), borough
   (one NYC borough), borough_enforcement ("prefer" or "only"), origin,
   transport_mode (car|public transit|walk|bike), max_travel_minutes (number),
-  avoid_calendar_conflicts (boolean). "I prefer Brooklyn" means
+  avoid_calendar_conflicts (boolean), attendance_mode ("in_person" or
+  "online"), availability ("weekends", "weekday_evenings", or "daytime";
+  for "I'm only free on weekends/weekday evenings/during the day"). "I prefer Brooklyn" means
   borough_enforcement="prefer", never a hard borough-only restriction.
 - preference_clears: persistent preference keys to forget, only for an
   explicit forget/clear request. Use the supported key names above.

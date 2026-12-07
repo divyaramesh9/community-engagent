@@ -9,13 +9,14 @@ preferences API.
 from datetime import date, time
 from math import isfinite
 
-from conversation_terms import (ATTENDANCE_MODES, BOROUGHS,
+from conversation_terms import (ATTENDANCE_MODES, AVAILABILITY_FILTERS, BOROUGHS,
                                 CALENDAR_CHANGE_KEYS, CALENDAR_OPERATIONS,
                                 PREFERENCE_KEYS, SETTINGS,
                                 normalize_transport)
 from conversation_text import (_explicit_entry_number,
                                _explicit_event_number, _position_reference)
 from event_retrieval import EventFilters
+from style_policy import is_appropriate_heading
 
 
 class InterpretationError(ValueError):
@@ -125,7 +126,8 @@ def validate_preference_updates(raw):
     Schema: interests=[strings]; borough=NYC borough;
     borough_enforcement="prefer" (flexible default) or "only" (hard filter);
     origin=place text; transport_mode=car/public transit/walk/bike;
-    max_travel_minutes=nonnegative number; avoid_calendar_conflicts=boolean.
+    max_travel_minutes=nonnegative number; avoid_calendar_conflicts=boolean;
+    attendance_mode="in_person" or "online"; availability=weekends/weekday_evenings/daytime.
     """
     _require(isinstance(raw, dict), "preference_updates must be an object")
     out = {}
@@ -155,6 +157,14 @@ def validate_preference_updates(raw):
         elif key == "avoid_calendar_conflicts":
             _require(type(value) is bool,
                      "avoid_calendar_conflicts must be a boolean")
+            out[key] = value
+        elif key == "attendance_mode":
+            _require(value in {"in_person", "online"},
+                     "attendance_mode must be in_person or online")
+            out[key] = value
+        elif key == "availability":
+            _require(value in AVAILABILITY_FILTERS,
+                     "availability must be weekends, weekday_evenings, or daytime")
             out[key] = value
     if "borough_enforcement" in out:
         _require("borough" in out, "borough_enforcement requires a borough update")
@@ -263,6 +273,20 @@ def validate_travel_weather_request(raw):
     return out
 
 
+HEADING_MAX = 80
+
+
+def _valid_heading(value):
+    """A short display label for a results list. It is shown as plain text and
+    never used as a filter, so a malformed one is dropped rather than refused."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.split()).strip(" \"'“”‘’")
+    if not text or len(text) > HEADING_MAX or not is_appropriate_heading(text):
+        return None
+    return text[0].upper() + text[1:]
+
+
 def validate_interpretation(raw):
     """Validate and normalize the interpreter's structured output.
 
@@ -274,7 +298,7 @@ def validate_interpretation(raw):
     allowed = {"action", "reset", "query", "filter_updates", "remove_filters",
                "travel", "relaxation", "clarify", "message", "soft",
                "preference_updates", "preference_clears", "calendar", "feedback",
-               "travel_weather", "tasks"}
+               "travel_weather", "tasks", "heading"}
     _require(not (set(raw) - allowed), "interpretation has unsupported fields")
     action = raw.get("action")
     _require(action in {"search", "clarify", "message", "preferences", "calendar", "feedback", "travel_weather", "multi"},
@@ -296,14 +320,15 @@ def validate_interpretation(raw):
                 "filter_updates": {}, "remove_filters": set(), "travel": {},
                 "relaxation": None, "soft": [], "preference_updates": {},
                 "preference_clears": [], "calendar": None, "feedback": None,
-                "travel_weather": None}
+                "travel_weather": None, "heading": None}
     _require(raw.get("tasks") is None, "tasks require action=multi")
     out = {"action": action, "reset": bool(raw.get("reset", False)),
            "query": _optional_str(raw.get("query"), "query"),
            "clarify": _optional_str(raw.get("clarify"), "clarify"),
            "message": _optional_str(raw.get("message"), "message"),
            "filter_updates": {}, "remove_filters": set(), "travel": {},
-           "relaxation": raw.get("relaxation"), "soft": []}
+           "relaxation": raw.get("relaxation"), "soft": [],
+           "heading": _valid_heading(raw.get("heading"))}
     _require(out["relaxation"] in {None, "accept", "decline"},
              "relaxation must be accept or decline")
     if action == "clarify":
@@ -406,6 +431,10 @@ def preference_defaults(prefs):
         filters["max_travel_minutes"] = minutes
     if prefs.get("avoid_calendar_conflicts") is True:
         filters["avoid_calendar_conflicts"] = True
+    if prefs.get("attendance_mode") in {"in_person", "online"}:
+        filters["attendance_mode"] = prefs["attendance_mode"]
+    for name, value in AVAILABILITY_FILTERS.get(prefs.get("availability"), {}).items():
+        filters[name] = list(value) if isinstance(value, list) else value
     if isinstance(prefs.get("origin"), str) and prefs["origin"].strip():
         travel["origin"] = prefs["origin"].strip()
     method = prefs.get("transport_mode")

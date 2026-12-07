@@ -10,6 +10,8 @@ import re
 import time as time_module
 from zoneinfo import ZoneInfo
 
+import calendar_approval
+
 from conversation_text import (_explicit_entry_number,
                                _explicit_id_resolution,
                                _filter_reference_times, _position_resolution)
@@ -199,6 +201,12 @@ class CalendarWorkflow:
         try:
             proposal = self.calendar_tools.preview_calendar_edit(
                 action, entry_id=entry_id, **fields)
+        except calendar_approval.DuplicateEntry:
+            call["status"] = "error"
+            call["detail"] = "duplicate_entry"
+            return self._reply(
+                "That's already on your calendar for the same day and time, so I didn't add it again.",
+                trace=trace)
         except (ValueError, PermissionError) as error:
             call["status"] = "error"
             call["detail"] = "invalid_or_rejected"
@@ -212,27 +220,31 @@ class CalendarWorkflow:
             self.calendar_tools.cancel_calendar_preview(old_preview)
         session.pending_preview = {"preview_id": preview_id, "action": action}
         if conflict is True:
-            warning = " Warning: this overlaps an existing calendar entry."
+            warning = " Heads up: this overlaps something already on your calendar."
         elif conflict is None and action != "remove":
-            warning = " I could not verify calendar availability; I am not treating it as free."
+            warning = " I couldn't check your calendar for overlaps, so I'm not treating it as free."
         else:
             warning = ""
-        message = ("I prepared an exact calendar-change preview. Review it in "
-                   "the preview panel, then use Confirm or Cancel there. "
-                   "Typing “yes” in chat will not change your calendar." + warning)
+        message = ("Here's the exact change. Press Confirm to save it or Cancel to drop it; "
+                   "typing “yes” here won't change your calendar." + warning)
         return self._reply(
             message, trace=trace,
             proposal={"status": "approval_required", "preview_id": preview_id,
                       "action": action, "conflict": conflict},
         )
 
-    def _propose_event_add(self, session, calendar, trace):
-        if not session.last_occurrences:
+    def _propose_event_add(self, session, calendar, trace, known=None):
+        if known is not None:
+            # A row the server itself showed this browser (another chat, or
+            # Today's picks); it carries the same verified fields as a result row.
+            occurrence, matches = dict(known), [known]
+        elif not session.last_occurrences:
             return self._reply(
                 "Search first and choose a specific shift; I don't "
                 "have a verified event occurrence to add yet.",
                 trace=trace, needs_clarification=True)
-        occurrence, matches = self._resolve_occurrence(session, calendar)
+        else:
+            occurrence, matches = self._resolve_occurrence(session, calendar)
         if occurrence is None:
             if matches:
                 session.pending_calendar = {
@@ -453,11 +465,21 @@ class CalendarWorkflow:
             return response
         return self._preview(session, trace, "remove", entry_id=entry["entry_id"])
 
-    def propose_event_occurrence(self, session, event_id):
-        """Trusted UI shortcut: propose adding one already-displayed shift."""
+    def propose_event_occurrence(self, session, event_id, occurrence=None):
+        """Trusted UI shortcut: propose adding one already-displayed shift.
+
+        occurrence is the server's own copy of a row shown elsewhere in this
+        browser session; it is never taken from the browser.
+        """
         trace = {"tool_calls": [], "model_calls": 0}
         return self._propose_event_add(
-            session, {"operation": "add_event", "event_id": event_id}, trace)
+            session, {"operation": "add_event", "event_id": event_id}, trace,
+            known=occurrence if occurrence and occurrence.get("event_id") == event_id else None)
+
+    def propose_entry_removal(self, session, entry_id):
+        """Trusted UI shortcut: propose removing one saved entry; still needs the preview's Confirm."""
+        trace = {"tool_calls": [], "model_calls": 0}
+        return self._preview(session, trace, "remove", entry_id=entry_id)
 
     def _handle_undo(self, session, trace):
         """Propose the exact inverse of the most recent committed change.

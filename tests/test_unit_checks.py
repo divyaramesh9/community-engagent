@@ -830,26 +830,27 @@ class Regression(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 cal.edit_calendar(action, approval_token=token, **kw)
 
-    def test_penalty_and_best_verified_shift(self):
+    def test_dismissed_event_is_hidden_and_best_verified_shift(self):
         self.add("Clean")
         self.day = (datetime.now(scrape.NY) + timedelta(days=3)).date().isoformat()
         self.add("Clean")
         self.add("Other")
         def rank(q, rows, limit):
-            return [dict(rows[0], score=-4.9, occurrences=[dict(event_id=1), dict(event_id=2)]),
-                    dict(rows[2], score=-4.95)]
+            clean = [r for r in rows if r["title"] == "Clean"]
+            other = [r for r in rows if r["title"] == "Other"]
+            out = [dict(clean[0], score=-4.9, occurrences=[dict(event_id=r["event_id"]) for r in clean])] if clean else []
+            return out + ([dict(other[0], score=-4.95)] if other else [])
         def run(reject=0):
-            return search_events(db_path=self.path, user_store=self.store, ranker=rank,
-                                 verify_source=lambda e, refs: [] if e["event_id"] == reject else ["ok"]).events
-        for i, penalty in enumerate([0.5, 1, 2, 4, 4]):
-            for _ in range(2):
-                self.store.set_event_feedback(1, "dismiss", action_id=str(i))
-            self.assertEqual(self.store.dismissal_counts()[1], i+1)
-            result = run()
-            self.assertEqual(result[0]["event_id"], 2)
-            result = run(reject=2)
-            self.assertEqual([e["event_id"] for e in result], [3, 1])
-            self.assertAlmostEqual(result[1]["score"], -4.9-penalty)
+            return [e["event_id"] for e in search_events(db_path=self.path, user_store=self.store, ranker=rank,
+                    verify_source=lambda e, refs: [] if e["event_id"] == reject else ["ok"]).events]
+        self.assertEqual(run(), [1, 3])
+        self.assertEqual(run(reject=1), [2, 3])  # the best shift that still verifies represents the event
+        for i in range(2):
+            self.store.set_event_feedback(1, "dismiss", action_id=str(i))
+        self.assertEqual(self.store.dismissal_counts()[1], 2)
+        self.assertEqual(run(), [3])  # every date of the dismissed event is hidden
+        self.store.clear_dismissal(1)
+        self.assertEqual(run(), [1, 3])
 
     def test_wal_and_migration(self):
         for column in ("latitude", "longitude"):
@@ -874,3 +875,36 @@ class Regression(unittest.TestCase):
         self.assertEqual(search_events(db_path=self.path).eligible_count, 1)
         self.db.commit()
         self.assertEqual(search_events(db_path=self.path).eligible_count, 2)
+
+
+class SearchWordingChecks(unittest.TestCase):
+    def test_plural_and_singular_topics_score_alike(self):
+        from event_retrieval import topic_words
+        self.assertEqual(topic_words("Parks libraries classes meetings"),
+                         topic_words("park library class meeting"))
+        self.assertEqual(topic_words("this bus access"), ["this", "bus", "access"])
+
+    def test_spelled_out_dates_and_this_month_become_date_filters(self):
+        from rule_interpreter import RuleInterpreter
+        now = lambda: datetime(2026, 12, 2, 10, 0)
+        interp = RuleInterpreter(now)
+        for text, expected in [("Park cleanups on December 12", ("2026-12-12", "2026-12-12")),
+                               ("Volunteering on 12/12", ("2026-12-12", "2026-12-12")),
+                               ("Workshops on Jan 3rd", ("2027-01-03", "2027-01-03")),
+                               ("Workshops this month", ("2026-12-02", "2026-12-31"))]:
+            out = interp({"user": text, "today": "2026-12-02", "session": {}, "preferences": {}, "history": []})
+            got = (out["filter_updates"].get("date_from"), out["filter_updates"].get("date_to"))
+            self.assertEqual(got, expected, text)
+            self.assertNotRegex(out.get("query", ""), r"\d|December|Jan|month|\bon\b", text)
+
+
+class NewPreferenceChecks(unittest.TestCase):
+    def test_validation_and_defaults(self):
+        from interpretation_contract import preference_defaults, validate_preference_updates
+        self.assertEqual(validate_preference_updates({"availability": "weekday_evenings", "attendance_mode": "online"}),
+                         {"availability": "weekday_evenings", "attendance_mode": "online"})
+        for bad in ({"availability": "mornings"}, {"attendance_mode": "hybrid"}):
+            with self.assertRaises(ValueError):
+                validate_preference_updates(bad)
+        filters, _travel, _hint = preference_defaults({"availability": "weekday_evenings"})
+        self.assertEqual(filters, {"weekdays": [0, 1, 2, 3, 4], "start_time_from": "17:00"})

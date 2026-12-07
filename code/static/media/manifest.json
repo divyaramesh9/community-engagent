@@ -1,0 +1,109 @@
+{
+  "places": {
+    "prospect-park": {
+      "file": "places/prospect-park.jpg",
+      "alt": "Prospect Park (Brooklyn)",
+      "credit": "Photo: King of Hearts, CC BY-SA 4.0",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:Prospect_Park_New_York_October_2015_003.jpg"
+    },
+    "forest-park": {
+      "file": "places/forest-park.jpg",
+      "alt": "Forest Park (Queens)",
+      "credit": "Photo: Jim.henderson, Public domain",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:Forparktheaterjeh.JPG"
+    },
+    "bronx-river": {
+      "file": "places/bronx-river.jpg",
+      "alt": "Bronx River",
+      "credit": "Photo: RoySmith, CC BY-SA 4.0",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:Bronx_River_from_Shoelace_Park.jpg"
+    },
+    "central-park": {
+      "file": "places/central-park.jpg",
+      "alt": "Central Park",
+      "credit": "Photo: Anthony Quintano from Hillsborough, NJ, United States, CC BY 2.0",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:Global_Citizen_Festival_Central_Park_New_York_City_from_NYonAir_(15351915006).jpg"
+    },
+    "city-hall": {
+      "file": "places/city-hall.jpg",
+      "alt": "New York City Hall",
+      "credit": "Photo: MusikAnimal, CC BY-SA 4.0",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:New_York_City_Hall_exterior,_October_2016.jpg"
+    },
+    "brooklyn-central-library": {
+      "file": "places/brooklyn-central-library.jpg",
+      "alt": "Central Library (Brooklyn Public Library)",
+      "credit": "Photo: Rhododendrites, CC BY-SA 4.0",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:Brooklyn_Public_Library_(93880p).jpg"
+    },
+    "van-cortlandt-park": {
+      "file": "places/van-cortlandt-park.jpg",
+      "alt": "Van Cortlandt Park",
+      "credit": "Photo: Anthony22 at English Wikipedia, CC BY-SA 3.0",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:Entrance_To_Van_Cortlandt_Park_2012.jpg"
+    },
+    "flushing-meadows": {
+      "file": "places/flushing-meadows.jpg",
+      "alt": "Flushing Meadows–Corona Park",
+      "credit": "Photo: Patrick Stahl, CC BY-SA 2.0",
+      "credit_url": "https://commons.wikimedia.org/wiki/File:Flushing_Meadows%E2%80%93Corona_Park.jpg"
+    }
+  },
+  "logos": {
+    "hope-for-new-york": {
+      "file": "logos/hope-for-new-york.png",
+      "alt": "Hope for New York logo",
+      "source": "https://hfny.org/wp-content/uploads/2026/01/favicon-96x96-1.png"
+    },
+    "new-york-cares": {
+      "file": "logos/new-york-cares.svg",
+      "alt": "New York Cares logo",
+      "source": "https://www.newyorkcares.org/themes/custom/teamleaders/logo.svg?rebrand"
+    },
+    "brooklyn-public-library": {
+      "file": "logos/brooklyn-public-library.svg",
+      "alt": "Brooklyn Public Library logo",
+      "source": "https://www.bklynlibrary.org/themes/custom/bklyn/bpl_logo.svg"
+    },
+    "bronx-river-alliance": {
+      "file": "logos/bronx-river-alliance.png",
+      "alt": "Bronx River Alliance logo",
+      "source": "https://bronxriver.org/wp-content/uploads/2021/07/fav.png"
+    },
+    "forest-park-trust": {
+      "file": "logos/forest-park-trust.png",
+      "alt": "Forest Park Trust logo",
+      "source": "https://images.squarespace-cdn.com/content/v1/5f2b0fb8e4b73c703250481c/bb55dc25-eb35-4b7e-964d-44ee6afbf74b/logo-the-forest-park-trust.png?format=1500w"
+    },
+    "hands-off-nyc": {
+      "file": "logos/hands-off-nyc.png",
+      "alt": "Hands Off NYC logo",
+      "source": "https://images.squarespace-cdn.com/content/v1/695dd1ca9728e02b066bff22/1b555b7d-471e-40ac-bec5-e96f391b5e7e/White-LogoHandsOff.png?format=1500w",
+      "background": "#1c1b19"
+    },
+    "manhattan-cb4": {
+      "file": "logos/manhattan-cb4.svg",
+      "alt": "Manhattan Community Board 4 logo",
+      "source": "https://cbmanhattan.cityofnewyork.us/cb4/wp-content/uploads/sites/10/2020/06/MCB4-Logo.svg",
+      "background": "#1f4e9c"
+    },
+    "community-boards": {
+      "file": "logos/community-boards.svg",
+      "alt": "NYC Community Boards logo",
+      "source": "https://cbmanhattan.cityofnewyork.us/cb4/wp-content/themes/nyc-cb-manhattan/img/nyc-logo-white-clipped.svg",
+      "background": "#1f4e9c"
+    },
+    "riders-alliance": {
+      "file": "logos/riders-alliance.png",
+      "alt": "Riders Alliance logo",
+      "source": "https://images.squarespace-cdn.com/content/v1/61033b9bd377817f5bcc6db9/1628808741865-P98DX65SO8CP3LR6YT3M/ridersalliance-primary-fullcolor-darkbackgrounds.png?format=750w",
+      "background": "#1c1b19"
+    },
+    "nyc-council": {
+      "file": "logos/nyc-council.jpg",
+      "alt": "New York City Council logo",
+      "source": "https://council.nyc.gov/press/wp-content/uploads/sites/56/2020/04/nycc_press.jpg",
+      "background": "#1d1c57"
+    }
+  }
+}

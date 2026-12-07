@@ -35,6 +35,8 @@ END;
 """
 GENERAL_TYPES = {"public_meeting", "community_meeting", "community_event", "civic_engagement"}
 PROMPT_VERSION = sha256(PROMPT.encode()).hexdigest()
+EXTENDED_RETRY_DELAYS = (5, 10, 20, 40, 80)
+HTTP_RETRY_DELAYS = (2, 5)
 
 
 def missing_place(value):
@@ -130,7 +132,7 @@ def enrich_catalog(db, key, model, max_requests, eligible_sources):
                 transient = (exc.code in TEMPORARY_HTTP_ERRORS if isinstance(exc, HTTPError)
                              else isinstance(exc, (TimeoutError, ConnectionError, URLError)))
                 budget_remaining = max_requests is None or requests < max_requests
-                if not transient or retry_delay is None or not budget_remaining:
+                if attempt > len(retry_delays) or not budget_remaining:
                     print(f"Gemini enrichment stopped ({reason}); publisher data remains available.", file=sys.stderr)
                     return requests, saved
                 print(f"Gemini {reason}; retrying batch in {retry_delay}s "

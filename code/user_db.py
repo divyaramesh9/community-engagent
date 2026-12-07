@@ -198,6 +198,32 @@ class UserStore:
                 (self._profile_id, event_id, reaction, int(reaction == "dismiss")),
             )
 
+    def clear_like(self, event_id):
+        """Undo a like (the event was unsaved). Dismissals are left as they are."""
+        if type(event_id) is not int:
+            raise ValueError("event_id must be an integer")
+        with self._connect() as db:
+            db.execute("DELETE FROM event_feedback WHERE user_id=? AND event_id=? "
+                       "AND reaction='like' AND dismiss_count=0", (self._profile_id, event_id))
+            db.execute("UPDATE event_feedback SET reaction='dismiss' WHERE user_id=? AND event_id=? "
+                       "AND reaction='like' AND dismiss_count>0", (self._profile_id, event_id))
+
+    def clear_dismissal(self, event_id):
+        """Undo "Not for me": the event shows up again. A like on it is kept."""
+        if type(event_id) is not int:
+            raise ValueError("event_id must be an integer")
+        with self._connect() as db:
+            db.execute("DELETE FROM event_feedback WHERE user_id=? AND event_id=? AND reaction='dismiss'",
+                       (self._profile_id, event_id))
+            db.execute("UPDATE event_feedback SET dismiss_count=0 WHERE user_id=? AND event_id=?",
+                       (self._profile_id, event_id))
+
+    def liked_event_ids(self):
+        with self._connect() as db:
+            return [row[0] for row in db.execute(
+                "SELECT event_id FROM event_feedback WHERE user_id=? AND reaction='like'",
+                (self._profile_id,))]
+
     def dismissal_counts(self):
         with self._connect() as db:
             return dict(db.execute("SELECT event_id,dismiss_count FROM event_feedback "
