@@ -34,6 +34,8 @@ END;
 """
 GENERAL_TYPES = {"public_meeting", "community_meeting", "community_event", "civic_engagement"}
 PROMPT_VERSION = sha256(PROMPT.encode()).hexdigest()
+EXTENDED_RETRY_DELAYS = (5, 10, 20, 40, 80)
+HTTP_RETRY_DELAYS = (2, 5)
 
 
 def missing_place(value):
@@ -105,22 +107,33 @@ def enrich_catalog(db, key, model, max_requests, eligible_sources):
             limit = DETAIL_TEXT_LIMIT // len(urls)
             event["detail_text"] = "\n\n".join(urls_seen[url][:limit] for url in urls if urls_seen[url])
         events = [event for event, _, _ in batch]
-        for attempt, retry_delay in enumerate((2, 5, None), start=1):
+        for attempt in range(1, len(EXTENDED_RETRY_DELAYS) + 2):
             requests += 1
             try:
                 labels = classify(events, model, key, retry=False)
                 break
             except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
-                reason = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
-                transient = (exc.code in TEMPORARY_HTTP_ERRORS if isinstance(exc, HTTPError)
-                             else isinstance(exc, (TimeoutError, ConnectionError, URLError)))
+                if isinstance(exc, HTTPError):
+                    reason = f"HTTP {exc.code}"
+                    if exc.code == 503:
+                        retry_delays = EXTENDED_RETRY_DELAYS
+                    else:
+                        retry_delays = HTTP_RETRY_DELAYS if exc.code in TEMPORARY_HTTP_ERRORS else ()
+                else:
+                    reason = type(exc).__name__
+                    retry_delays = (
+                        EXTENDED_RETRY_DELAYS
+                        if isinstance(exc, (TimeoutError, ConnectionError, URLError))
+                        else ()
+                    )
                 budget_remaining = max_requests is None or requests < max_requests
-                if not transient or retry_delay is None or not budget_remaining:
+                if attempt > len(retry_delays) or not budget_remaining:
                     print(f"Gemini enrichment stopped ({reason}); publisher data remains available.", file=sys.stderr)
                     return requests, saved
-                print(f"Gemini {reason}; retrying batch in {retry_delay}s "
-                      f"(attempt {attempt + 1}/3).", file=sys.stderr)
-                sleep(retry_delay)
+                delay = retry_delays[attempt - 1]
+                print(f"Gemini {reason}; retrying batch in {delay}s "
+                      f"(attempt {attempt + 1}/{len(retry_delays) + 1}).", file=sys.stderr)
+                sleep(delay)
         with db:
             db.executemany("""
                 INSERT INTO event_enrichment VALUES (?, ?, ?, ?)
