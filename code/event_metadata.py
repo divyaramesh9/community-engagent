@@ -130,17 +130,25 @@ def enrich_catalog(db, key, model, max_requests, eligible_sources):
                      gemini_keys.NoKeyAvailable) as exc:
                 requests += max((pool.total_calls - before) if pool else 1, 1)
                 reason = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
-                transient = (exc.code in TEMPORARY_HTTP_ERRORS if isinstance(exc, HTTPError)
-                             else isinstance(exc, (TimeoutError, ConnectionError, URLError)))
+                if isinstance(exc, HTTPError):
+                    if exc.code == 503:
+                        retry_delays = EXTENDED_RETRY_DELAYS
+                    elif exc.code in TEMPORARY_HTTP_ERRORS:
+                        retry_delays = HTTP_RETRY_DELAYS
+                    else:
+                        retry_delays = ()
+                elif isinstance(exc, (TimeoutError, ConnectionError, URLError)):
+                    retry_delays = EXTENDED_RETRY_DELAYS
+                else:
+                    retry_delays = ()
                 budget_remaining = max_requests is None or requests < max_requests
-                if (not transient or failures >= len(HTTP_RETRY_DELAYS)
-                        or not budget_remaining):
+                if failures >= len(retry_delays) or not budget_remaining:
                     print(f"Gemini enrichment stopped ({reason}); publisher data remains available.", file=sys.stderr)
                     return requests, saved
-                delay = HTTP_RETRY_DELAYS[failures]
+                delay = retry_delays[failures]
                 failures += 1
                 print(f"Gemini {reason}; retrying batch in {delay}s "
-                      f"(attempt {failures + 1}/{len(HTTP_RETRY_DELAYS) + 1}).", file=sys.stderr)
+                      f"(attempt {failures + 1}/{len(retry_delays) + 1}).", file=sys.stderr)
                 sleep(delay)
                 continue
             requests += max((pool.total_calls - before) if pool else 1, 1)
