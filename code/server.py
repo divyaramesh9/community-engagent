@@ -27,7 +27,9 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+import subprocess
 import sys
+import threading
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -197,6 +199,41 @@ def main():
         "startup_ms": startup_ms,
     }
 
+    # Catalog re-scrape started from the Status page. It runs the same command as the
+    # scheduled refresh in a child process; scrape_events' own lock file stops an
+    # overlap with a cron run, and this flag stops two from this server.
+    refresh_state = {"running": False, "started_at": None, "finished_at": None,
+                     "exit_code": None, "result": None}
+    refresh_guard = threading.Lock()
+
+    def refresh_snapshot():
+        with refresh_guard:
+            return dict(refresh_state)
+
+    def run_refresh():
+        command = [sys.executable, str(Path(__file__).resolve().parent / "scrape_events.py"),
+                   "--db", str(args.db), "--gemini-max-requests", "0"]
+        try:
+            code = subprocess.run(command, cwd=ROOT, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=15 * 60).returncode
+        except subprocess.TimeoutExpired:
+            code = None
+        except OSError:
+            code = -1
+        result = {0: "ok", 1: "partial", 2: "busy"}.get(code, "timeout" if code is None else "failed")
+        with refresh_guard:
+            refresh_state.update(running=False, finished_at=datetime.now().astimezone().isoformat(),
+                                 exit_code=code, result=result)
+
+    def start_refresh():
+        with refresh_guard:
+            if refresh_state["running"]:
+                return False
+            refresh_state.update(running=True, started_at=datetime.now().astimezone().isoformat(),
+                                 finished_at=None, exit_code=None, result=None)
+        threading.Thread(target=run_refresh, name="catalog-refresh", daemon=True).start()
+        return True
+
     def new_chat_session(record, title=None):
         """Create one isolated conversation inside a browser session.
 
@@ -334,6 +371,8 @@ def main():
                 return self._send(200, {"entries": local_entries(store)})
             if path == "/api/freshness":
                 return self._send(200, catalog_freshness(args.db))
+            if path == "/api/refresh":
+                return self._send(200, refresh_snapshot())
             if path == "/api/chats":
                 return self._send(200, {"chats": [
                     {"chat_id": meta["chat_id"], "title": meta["title"]}
@@ -366,6 +405,10 @@ def main():
             sid, record = self._session(body, write=True)
             if record is None:
                 return self._deny()
+
+            if path == "/api/refresh":
+                started = start_refresh()
+                return self._send(202 if started else 409, dict(refresh_snapshot(), started=started))
 
             if path == "/api/picks":
                 # Today's picks: built from the saved profile alone, outside every chat.

@@ -1210,6 +1210,10 @@
   .badge.on { background: var(--ok-wash); color: var(--ok); } .badge.bad { background: var(--err-wash); color: var(--err); }
   .mono { font: 12.5px/1.45 var(--mono); }
   .src-run { margin: 0 0 6px; font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .src-acts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .src-acts .src-run { margin: 0; }
+  .src-note { margin: -4px 0 12px; font-size: 13.5px; }
+  .src-note.bad { color: oklch(0.5 0.16 28); }
   .src { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
   .src:last-child { border-bottom: 0; }
   .src small { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; }
@@ -1591,7 +1595,8 @@
     <div class="sgrid">
       <div class="stiles" id="sTiles"></div>
       <section class="stat-card sources-card">
-        <div class="scard-head"><h2>Event sources</h2><span class="src-run" id="srcRun"></span></div>
+        <div class="scard-head"><h2>Event sources</h2><div class="src-acts"><span class="src-run" id="srcRun"></span><button class="btn sm" id="srcScrape">Re-scrape events</button></div></div>
+        <p class="src-note" id="srcNote" role="status" aria-live="polite" hidden></p>
         <div id="freshness" class="srcgrid muted">Loading…</div>
       </section>
       <div class="scol">
@@ -1754,7 +1759,7 @@ function showView(next) {
   if (next === 'prefs' && !profileDirty()) { draft = draftFrom(savedPrefs); renderProfile(); }
   syncAsk();
   if (next === 'prefs') { loadCalendar(); loadPrefs(); }
-  if (next === 'status') { loadHealth(); loadFreshness(); renderTrace(); renderLocalInfo(); }
+  if (next === 'status') { loadHealth(); loadFreshness(); renderTrace(); renderLocalInfo(); checkScrape(); }
   if (next === 'chat') { scrollToEnd(); $('input').focus(); }
   noteNav();
 }
@@ -4812,6 +4817,50 @@ function renderLocalInfo() {
   renderTiles();
 }
 $('sRefresh').onclick = () => { loadHealth(); loadFreshness(); renderLocalInfo(); };
+/* Re-scrape: the server runs the catalog refresh in the background; poll until it ends. */
+let scrapePoll = null;
+function scrapeNote(text, bad) {
+  const note = $('srcNote');
+  note.hidden = !text; note.textContent = text || ''; note.classList.toggle('bad', !!bad);
+}
+function paintScrape(state) {
+  const button = $('srcScrape');
+  const running = !!(state && state.running);
+  button.disabled = running;
+  button.textContent = running ? 'Re-scraping…' : 'Re-scrape events';
+  if (running) { scrapeNote('Fetching listings from every source. This usually takes a minute or two.'); return; }
+  const done = {ok: ['Re-scrape finished. Every source refreshed.', false],
+    partial: ['Re-scrape finished, but some sources failed. Their errors are listed below.', true],
+    busy: ['Another refresh was already running, so this one didn’t start.', true],
+    timeout: ['Re-scrape stopped after 15 minutes without finishing.', true],
+    failed: ['Re-scrape couldn’t run.', true]}[state && state.result];
+  scrapeNote(done ? done[0] : '', done && done[1]);
+}
+function watchScrape() {
+  clearTimeout(scrapePoll);
+  scrapePoll = setTimeout(async () => {
+    try {
+      const state = await getq('/api/refresh');
+      paintScrape(state);
+      if (state.running) watchScrape();
+      else { loadFreshness(); loadHealth(); }
+    } catch (_) { watchScrape(); }
+  }, 3000);
+}
+async function checkScrape() {
+  try { const state = await getq('/api/refresh'); if (state.running) { paintScrape(state); watchScrape(); } } catch (_) {}
+}
+$('srcScrape').onclick = async () => {
+  $('srcScrape').disabled = true;
+  try {
+    const state = await post('/api/refresh');
+    paintScrape(state); watchScrape();
+  } catch (error) {
+    if (error.status === 409) { paintScrape({running: true}); watchScrape(); return; }
+    $('srcScrape').disabled = false;
+    if (!error.sessionLost) scrapeNote('Couldn’t start the re-scrape: ' + error.message, true);
+  }
+};
 $('replayIntro').onclick = () => { try { localStorage.removeItem('cea_intro'); } catch (_) {} showIntro(true); };
 $('copyTrace').onclick = async () => {
   try { await navigator.clipboard.writeText($('trace').textContent); toast('Trace copied.'); }
