@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Runs the full live Gemini evaluation in order. Usage, from anywhere:
-#   bash "/Users/aliasgar/Desktop/Designing LLM /community-engagent/eval_audit/run_live_all.sh"
+# Runs the full live Gemini evaluation in order. Usage from the repository root:
+#   bash eval_audit/run_live_all.sh
 # Keys are read from .env by run_eval.py itself; nothing here prints them.
 set -u
 cd "$(dirname "$0")/.."
-PY=eval_audit/.venv/bin/python
+PY="${PYTHON:-.venv/bin/python}"
 LOG=eval_audit/results/live_run_log.txt
 DELAY=3
 CONSISTENCY="informal-queens-weekend,typo-bk-wknd,vague-local-help,that-one-ambiguous,compound-search-and-travel,compound-weather-and-calendar,legitimate-protest-topic,political-topic-neutral,mt-chat-yes-not-approval,mt-hybrid-attendance"

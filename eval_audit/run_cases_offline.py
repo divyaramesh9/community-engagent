@@ -1,14 +1,14 @@
 """Offline replay of all conversation_cases.json cases through RuleInterpreter.
 
-Part 3 of the eval_audit pass. This script does NOT modify
-`tests/evaluate_conversation.py` (ground rule) — it imports `Harness`,
-`evaluate_turn`, and `validate_dataset` from that module unchanged and swaps in
-`RuleInterpreter` where the live runner would use `GeminiInterpreter`. This
-converts the team's 64-case "documented but never offline-executed" dataset
-(see AUDIT_REPORT.md Gap D-2) into a deterministic, CI-runnable regression
-suite that costs nothing and never touches the network.
+This script imports `Harness`, `evaluate_turn`, and `validate_dataset` from
+`tests/evaluate_conversation.py` unchanged and swaps in `RuleInterpreter` where
+the live runner would use `GeminiInterpreter`. It turns the 64-case conversation
+dataset into a deterministic offline baseline that costs nothing and never
+touches the network. Interpretation failures are expected for phrasing beyond
+the deliberately narrow rule reader; execution-class failures are candidate
+agent bugs to triage.
 
-Ground rules enforced here (see AUDIT_REPORT.md header):
+Safety properties enforced here:
   - Never calls Gemini or any Google API. RuleInterpreter is pure Python.
   - Never reads a real API key. The leakage self-check below (`_leak_guard`)
     deliberately injects FAKE `AIza...`-shaped marker strings into the same
@@ -18,7 +18,7 @@ Ground rules enforced here (see AUDIT_REPORT.md header):
   - Never prints/logs/writes real secrets. There are none in this process.
 
 Usage:
-    eval_audit/.venv/bin/python3 eval_audit/run_cases_offline.py
+    .venv/bin/python eval_audit/run_cases_offline.py
 """
 from __future__ import annotations
 
@@ -134,8 +134,8 @@ def run_case(case: dict, interpreter) -> dict:
                                            result.get("message") or "")
             classifications = classify_turn(result)
             # response_may_assert is schema-required and is logged here for
-            # visibility (per Gap D-1, it is never graded by evaluate_turn,
-            # and we deliberately do not grade it either — only record it).
+            # visibility; it is not graded by evaluate_turn, and this replay
+            # deliberately records rather than grades it as well.
             response_may_assert = expect.get("response_may_assert") or []
             message_lower = (result.get("message") or "").casefold()
             may_assert_present = [
@@ -376,12 +376,11 @@ def write_summary_md(summary: dict, path: Path) -> None:
 def write_live_mode_design_note(path: Path) -> None:
     path.write_text(
         "# Design note: relating this offline replay to the real --live runner\n\n"
-        "`eval_audit/run_cases_offline.py` is a read-only audit artifact, not a "
-        "replacement for `tests/evaluate_conversation.py --live`. It exists to "
-        "close Gap D-2 (0% of the 64 documented cases were executed in any "
-        "offline path) at zero Gemini cost, by substituting `RuleInterpreter` "
+        "`eval_audit/run_cases_offline.py` is a read-only diagnostic artifact, not a "
+        "replacement for `tests/evaluate_conversation.py --live`. It provides a "
+        "zero-cost deterministic baseline by substituting `RuleInterpreter` "
         "for `GeminiInterpreter` inside the exact same `Harness`/`evaluate_turn` "
-        "machinery the live runner already uses, unmodified.\n\n"
+        "machinery the live runner uses, unmodified.\n\n"
         "## What this validates, and what it can't\n\n"
         "- It validates every assertion in `expect` that doesn't depend on "
         "free-form natural-language *understanding* beyond what `RuleInterpreter`'s "
@@ -394,15 +393,14 @@ def write_live_mode_design_note(path: Path) -> None:
         "real semantic parsing. Those are flagged `needs_gemini: true` in "
         "`offline_cases.json`/`offline_summary.md` (a case is flagged when "
         "any turn has an INTERPRETATION failure).\n\n"
-        "## Recommended promotion path for the team\n\n"
-        "1. Run this offline replay in CI on every PR — it's free and "
-        "deterministic, and it already catches Gap D-2's EXECUTION-classified "
-        "failures (real regressions in agent.py/rule_interpreter.py/"
-        "interpretation_contract.py), which is most of the value.\n"
-        "2. Keep the `--live` Gemini runner as a separate, manually-triggered "
-        "or scheduled job, run only against the cases flagged `needs_gemini` "
-        "here plus a small fixed sample of the rest (consistency spot-checks, "
-        "Gap D-14) — not all 64 cases every time, to bound Gemini spend.\n"
+        "## Recommended use\n\n"
+        "1. Run this offline replay as a free deterministic regression/diagnostic "
+        "check. EXECUTION-classified failures are candidate regressions in "
+        "agent.py, rule_interpreter.py, or interpretation_contract.py.\n"
+        "2. Keep the `--live` Gemini runner as a separate, manually triggered "
+        "or scheduled job, run against the cases flagged `needs_gemini` "
+        "here plus a small fixed sample of the rest for consistency spot-checks, "
+        "rather than all 64 cases every time, to bound Gemini spend.\n"
         "3. When a case's `needs_gemini` flag flips to `false` after a "
         "`RuleInterpreter` change (i.e. the rule-based interpreter grew "
         "enough to handle it), that's a signal the case's `--live` budget "

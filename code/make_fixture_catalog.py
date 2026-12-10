@@ -1,10 +1,9 @@
-"""Create a small synthetic data/events.sqlite for Stage 1 development.
+"""Create a small synthetic data/events.sqlite for offline development.
 
-This is NOT Person 1's real catalog snapshot — it exists so the agent and UI
-can be exercised before the bundled database is available. It never
-overwrites an existing catalog and performs no scraping or network calls.
-Because the fixture publisher is not a real source, start the demo server
-with --no-verify when using this catalog:
+This is not a real publisher catalog snapshot — it exists so the agent and UI
+can be exercised without scraping. It never overwrites an existing catalog and
+performs no scraping or network calls. Because the fixture publisher is not a
+real source, start the demo server with --no-verify when using this catalog:
 
     .venv/bin/python code/make_fixture_catalog.py
     .venv/bin/python code/server.py --no-verify

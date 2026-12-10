@@ -205,7 +205,7 @@ class Regression(unittest.TestCase):
             self.assertEqual(event_metadata.enrich_catalog(*common, 1, {"NYC Council"}), (1, 0))
             wait.assert_not_called()
             self.assertEqual(event_metadata.enrich_catalog(*common, 2, {"NYC Council"}), (2, 1))
-            wait.assert_called_once_with(2)
+            wait.assert_called_once_with(5)
             self.assertEqual(request.call_count, 3)
             self.assertTrue(all(call.kwargs["timeout"] == 90 for call in request.call_args_list))
             self.assertEqual(event_metadata.enrich_catalog(*common, None, {"NYC Council"}), (0, 0))

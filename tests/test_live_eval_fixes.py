@@ -1,9 +1,9 @@
 """Regression tests for the problems found in the live Gemini evaluation.
 
 Each test replays a dataset case with a scripted interpreter that returns the
-same kind of output Gemini returned live (see eval_audit/results/live_triage.md),
-and checks that the agent's deterministic backstops now give the expected
-behaviour. No network or API key is used.
+same kind of output Gemini returned in live evaluation, and checks that the
+agent's deterministic backstops now give the expected behaviour. No network or
+API key is used.
 """
 
 from pathlib import Path

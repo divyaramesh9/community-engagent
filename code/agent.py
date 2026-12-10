@@ -65,8 +65,8 @@ LIMITED_MODE_NOTE = ("(Limited mode: the language model is busy, so a simpler ba
                      "reader handled this message and may misread complex requests.)")
 
 # --- Deterministic backstops for facts in the user's own words ---------------
-# Added after the live Gemini evaluation (eval_audit/results/live_triage.md):
-# the model sometimes guessed or mis-mapped values the user stated plainly.
+# Added after live Gemini evaluation showed the model sometimes guessed or
+# mis-mapped values the user stated plainly.
 _DAY_NUMBERS = {"monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
                 "friday": 4, "saturday": 5, "sunday": 6}
 _DAY_NAME = re.compile(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)s?\b", re.I)

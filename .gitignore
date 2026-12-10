@@ -8,6 +8,8 @@ models/**/tokenizer.json
 models/**/*.part
 *.sqlite
 *.sqlite-*
+*.sqlite.backup-*
+data/event_images/
 *.refresh.lock
 *.sqlite3
 *.sqlite3-*

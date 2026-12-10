@@ -67,6 +67,15 @@ validation in `code/interpretation_contract.py` is the trusted boundary: it
 rejects unsupported actions, filters, IDs, calendar operations, preference keys,
 and malformed travel/weather requests before state or tools are touched.
 
+## Documentation
+
+- `design.md` — end-to-end system design, design tradeoffs, flow and threat-model
+  diagrams, evaluation methodology, and representative transcripts.
+- `docs/api.md` — local server API and frontend integration contract.
+- `docs/data-pipeline.md` — event ingestion, storage schemas, enrichment, freshness,
+  diagnostics, and data limitations.
+- `docs/evaluation.md` — offline, live, and adversarial evaluation guide.
+
 ## Quickstart: fresh clone to running agent
 
 Prerequisites: Python 3.11+ (`python3.13` recommended), `curl`, and network
@@ -227,8 +236,8 @@ GEMINI_API_KEY=... .venv/bin/python tests/evaluate_conversation.py --live \
   --case-limit 10 --max-model-calls 20 --output /tmp/conversation-eval.json
 ```
 
-`eval_audit/` contains the broader audit/red-team harness and runbook; see
-`eval_audit/EVAL_RUNBOOK.md` before using it.
+`eval_audit/` contains the broader red-team and opt-in live evaluation harness;
+see `docs/evaluation.md` before using it.
 
 ## Repository layout
 
@@ -239,9 +248,10 @@ GEMINI_API_KEY=... .venv/bin/python tests/evaluate_conversation.py --live \
 | `data/` | Local SQLite databases, refresh lock, and scraper-downloaded event images; gitignored runtime data |
 | `models/` | Downloaded ONNX encoder/reranker files; gitignored |
 | `tests/` | Offline unit/integration tests and conversational regression harness |
-| `eval_audit/` | Evaluation audit, red-team cases, and opt-in live evaluation tooling |
+| `eval_audit/` | Red-team cases and opt-in live evaluation tooling |
 | `deploy/` | Inactive cron example for catalog refresh |
-| `part3_handoff.md`, `person1_handoff_notes.md` | Historical design/handoff notes; this README is the setup source of truth |
+| `design.md` | Detailed system design, threat model, evaluation methodology, and transcripts |
+| `docs/` | Frontend API contract, data-pipeline notes, and evaluation guide |
 
 ## Safety and current limits
 

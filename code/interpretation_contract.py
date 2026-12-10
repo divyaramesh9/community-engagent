@@ -414,7 +414,7 @@ def preference_defaults(prefs):
 
     The merged defaults apply only where the current request is silent, so
     the current request always takes precedence. Returns (filters, travel,
-    interest_hint). See the preference-key table in the handoff.
+    interest_hint). See the preference-key table in docs/api.md.
     """
     filters, travel = {}, {}
     if not isinstance(prefs, dict):
