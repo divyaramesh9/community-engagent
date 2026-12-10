@@ -129,7 +129,13 @@ def _filters_text(filters):
     if filters.get("weekdays"):
         days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
                 "Saturday", "Sunday"]
-        parts.append("on " + ", ".join(days[d] for d in filters["weekdays"]))
+        selected = set(filters["weekdays"])
+        if selected == {0, 1, 2, 3, 4}:
+            parts.append("on weekdays")
+        elif selected == {5, 6}:
+            parts.append("on weekends")
+        elif selected != set(range(7)):
+            parts.append("on " + ", ".join(days[d] for d in sorted(selected)))
     if filters.get("start_time_from") or filters.get("start_time_to"):
         parts.append("starting "
                      + (f"between {filters.get('start_time_from') or '00:00'} "
@@ -160,8 +166,6 @@ def _diagnostic_notes(result, *, exclude=()):
     excluded = set(exclude)
     explanations = {
         "setting": "some relevant listings don't say whether they're indoors or outdoors",
-        "borough": "some listings don't publish a borough, so they couldn't be "
-                   "checked against your borough requirement",
         "attendance_mode": "some listings don't specify how to attend",
         "location": "some listings don't publish a usable location",
         "start_time": "some listings don't publish a start time",
@@ -188,13 +192,30 @@ def _diagnostic_notes(result, *, exclude=()):
     return notes
 
 
-def _relaxation_offer(filters, result):
+def _relaxation_offer(filters, result, *, saved_filters=()):
     """Propose one concrete relaxation when diagnostics support it.
 
     Returns {updates, question} or None. Applying the updates must keep all
     other requirements intact; acceptance is handled explicitly on the next
     turn and only these updates are ever applied.
     """
+    if "filter_relaxation" in result:
+        verified = result["filter_relaxation"]
+        if not verified:
+            return None
+        article = "your saved " if set(verified["updates"]) <= set(saved_filters) else "the "
+        labels = [article + label for label in verified["labels"]]
+        if len(labels) == 1:
+            requirements = labels[0]
+        elif len(labels) == 2:
+            requirements = " and ".join(labels)
+        else:
+            requirements = ", ".join(labels[:-1]) + ", and " + labels[-1]
+        return {
+            "updates": verified["updates"],
+            "question": f"Removing {requirements} would bring up matching events. "
+                        "Search with those changes for this conversation?",
+        }
     events = result.get("events") or []
     unknown = result.get("unverified_counts") or {}
     if events and len(events) >= 3:

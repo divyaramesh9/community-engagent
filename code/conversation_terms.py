@@ -21,7 +21,8 @@ SETTINGS = {"indoor", "outdoor"}
 PREFERENCE_KEYS = {
     "interests", "borough", "borough_enforcement", "origin",
     "transport_mode", "max_travel_minutes", "avoid_calendar_conflicts",
-    "attendance_mode", "availability",
+    "attendance_mode", "availability", "availability_enforcement",
+    "travel_time_enforcement", "attendance_enforcement",
 }
 
 # Saved "when are you free" choices and the search filters each one stands for.

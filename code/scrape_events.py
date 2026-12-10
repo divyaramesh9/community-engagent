@@ -35,13 +35,15 @@ _REPO_ROOT = _source_dir.parent if _source_dir.name == "code" else _source_dir
 DB = _REPO_ROOT / "data" / "events.sqlite"
 
 def fetch(url, timeout=35):
-    response = subprocess.run(["curl", "-fsSL", "--max-time", str(timeout), url],
+    headers = ["-A", "Mozilla/5.0"] if urlsplit(url).hostname in {"nyc.legistar.com", "webapi.legistar.com"} else []
+    response = subprocess.run(["curl", *headers, "-fsSL", "--max-time", str(timeout), url],
                               capture_output=True, check=True)
     return html.fromstring(response.stdout.decode("utf-8", errors="replace"))
 
 
 def fetch_json(url, timeout=35):
-    response = subprocess.run(["curl", "-fsSL", "--max-time", str(timeout), url],
+    headers = ["-A", "Mozilla/5.0"] if urlsplit(url).hostname in {"nyc.legistar.com", "webapi.legistar.com"} else []
+    response = subprocess.run(["curl", *headers, "-fsSL", "--max-time", str(timeout), url],
                               capture_output=True, check=True)
     return json.loads(response.stdout.decode("utf-8", errors="replace"))
 
@@ -163,17 +165,89 @@ def squarespace(url, source, borough):
                      image_url=image_in(card, url), **card_fields(card, url))
 
 
+def meeting_id(url):
+    match = re.search(r"[?&]ID=(\d+)(?:&|$)", url, re.I)
+    return match[1] if match else None
+
+
+def council_page(url, page=None):
+    if page is None:
+        page = fetch(url)
+    for tr in page.xpath('//tr[td]'):
+        links = tr.xpath('./td//a[contains(@id,"hypMeetingDetail") or contains(@href,"MeetingDetail.aspx")]')
+        if not links:
+            continue
+        target = urljoin(url, links[0].get("href") or "")
+        if urlsplit(target).hostname not in {"nyc.legistar.com", "legistar.council.nyc.gov"} or not meeting_id(target):
+            continue
+        cells = tr.xpath("./td")
+        values = [text(c) for c in cells]
+        day_index = next((i for i,v in enumerate(values) if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}",v)), None)
+        if not day_index:
+            continue
+        name = values[day_index-1]
+        # Legistar sometimes hides the iCalendar column between date and time.
+        i = day_index+1
+        if values[i].lower() in ("", "icalendar", "ical", "add to calendar") and len(values)>i+3:
+            i += 1
+        time = values[i]
+        venue = (text_lines(cells[i+1]) or [""])[0] or None
+        topic = values[i+2]
+        t = re.search(r"\b\d{1,2}:\d{2}(?:\s*[AP]M)?",time,re.I)
+        cancelled = re.search(r"\bcancell?ed\b", " ".join(values[:i+3]),re.I)
+        yield record(name,target,values[day_index],"public_meeting",
+                     description=topic or None, organizer=name, location_text=venue, venue_name=venue,
+                     start_time=clock(t.group()) if t else None,
+                     status="cancelled" if cancelled else ("scheduled" if t else "unconfirmed"))
+
+
 def council(url, source, borough):
-    for link in fetch(url).xpath('//a[contains(@id,"hypMeetingDetail")]'):
-        cell_nodes = link.xpath('ancestor::tr[1]/td')
-        cells = [text(c) for c in cell_nodes]
-        name,day,_,time,venue,topic = cells[:6]
-        if len(cell_nodes) > 4:
-            venue = (text_lines(cell_nodes[4]) or [""])[0]
-        deferred = not re.search(r"\d",time)
-        yield record(name,urljoin(url,link.get("href")),day,"public_meeting",
-                     description=topic or None, organizer=name, location_text=venue or None, venue_name=venue or None,
-                     start_time=None if deferred else clock(time),status="unconfirmed" if deferred else "scheduled")
+    errors = []
+    for endpoint in dict.fromkeys([url,"https://nyc.legistar.com/Calendar.aspx",
+                                   "https://legistar.council.nyc.gov/Calendar.aspx"]):
+        try:
+            rows = list(council_page(endpoint))
+            if not rows:
+                raise ValueError("no recognizable meeting rows")
+        except (OSError, subprocess.SubprocessError, ValueError, IndexError, etree.ParserError) as exc:
+            errors.append(f"{endpoint} {exc}")
+            continue
+        yield from rows
+        return
+    # Independent public Legistar feed when both HTML hosts fail.
+    day = datetime.now(NY).date().isoformat()
+    endpoint = ("https://webapi.legistar.com/v1/nyc/events?"
+                f"$filter=EventDate%20ge%20datetime%27{day}T00:00:00%27"
+                "&$orderby=EventDate%20asc&$top=500")
+    try:
+        rows = []
+        for item in fetch_json(endpoint):
+            mid = int(item["EventId"])
+            target = f"https://nyc.legistar.com/MeetingDetail.aspx?ID={mid}&GUID={item['EventGuid']}"
+            name = item["EventBodyName"]
+            time = item.get("EventTime") or ""
+            status = " ".join(str(item.get(k) or "") for k in
+                              ("EventAgendaStatusName","EventMinutesStatusName","EventTime","EventLocation"))
+            t = re.search(r"\b\d{1,2}:\d{2}(?:\s*[AP]M)?",time,re.I)
+            cancelled = re.search(r"\bcancell?ed\b",status,re.I)
+            place = item.get("EventLocation") or ""
+            venue = (text_lines(html.fragment_fromstring(place,create_parent="div")) or [None])[0]
+            rows.append(record(name,target,item["EventDate"][:10],"public_meeting",
+                               organizer=name, location_text=venue, venue_name=venue,
+                               start_time=clock(t.group()) if t else None,
+                               status="cancelled" if cancelled else ("scheduled" if t else "unconfirmed")))
+        if not rows:
+            raise ValueError("empty public feed")
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, etree.ParserError) as exc:
+        raise ValueError(f"Council feed failed ({exc}). Calendars: " + " | ".join(errors)) from exc
+    yield from rows
+
+
+def saved_council(path, url):
+    rows = list(council_page(url, html.parse(str(path))))
+    if not rows:
+        raise ValueError("Saved calendar has no recognizable meeting rows")
+    return rows
 
 
 def structured_place(event, base):
@@ -383,7 +457,7 @@ def senate(url,source,borough):
 
 
 SOURCES = [
-    ("NYC Council","https://legistar.council.nyc.gov/Calendar.aspx",council,None),
+    ("NYC Council","https://nyc.legistar.com/Calendar.aspx",council,None),
     ("Brooklyn CB17","https://cbbrooklyn.cityofnewyork.us/cb17/events/list/",board,"Brooklyn"),
     ("Manhattan CB4","https://cbmanhattan.cityofnewyork.us/cb4/events/list/",board,"Manhattan"),
     ("Hope for New York","https://volunteer.hfny.org/",hope,None),
@@ -838,7 +912,10 @@ def live_source_verifier():
                         by_key = {}
                         for listing in parser(url, name, borough):
                             row = normalize_location_fields(listing)
-                            by_key.setdefault(row.get("key", row["source_url"]), []).append(row)
+                            listing_key = row.get("key", row["source_url"])
+                            if name == "NYC Council":
+                                listing_key = meeting_id(row["source_url"]) or listing_key
+                            by_key.setdefault(listing_key, []).append(row)
                         listings[name] = by_key
                     except (OSError, subprocess.SubprocessError, etree.LxmlError, ValueError, IndexError, KeyError,
                             TypeError, AttributeError):
@@ -852,7 +929,10 @@ def live_source_verifier():
                 except (OSError, subprocess.SubprocessError, etree.LxmlError, ValueError, IndexError, KeyError,
                         TypeError, AttributeError):
                     listings[name][key] = []
-            for row in listings[name].get(key, ()):
+            lookup_key = key
+            if name == "NYC Council":
+                lookup_key = meeting_id(source_url or key) or key
+            for row in listings[name].get(lookup_key, ()):
                 if row["start_date"] != event["start_date"]:
                     continue
                 if is_cancelled(row) or row.get("status") == "unconfirmed":
@@ -1002,11 +1082,20 @@ def save(db, source, records):
 
     with db:
         db.execute("BEGIN IMMEDIATE")
+        legacy_keys = {}
+        if source == "NYC Council":
+            for old_key, old_url in db.execute("SELECT source_occurrence_key,source_url FROM event_sources WHERE source_name=?", (source,)):
+                mid = meeting_id(old_url)
+                if mid:
+                    legacy_keys[mid] = old_key
         for original in records:
             row = enrich(original, source)
             image = row.pop("image_url", None)
             url = row.pop("source_url")
             key = row.pop("key", url)
+            if source == "NYC Council" and meeting_id(url):
+                mid = meeting_id(url)
+                key = legacy_keys.setdefault(mid, key)
             if key in seen:
                 continue
             seen.add(key)
@@ -1162,6 +1251,8 @@ def main(argv=None):
     parser.add_argument("--gemini-max-requests", type=int,
                         help="optional Gemini request cap per refresh, including retries (0 disables enrichment)")
     parser.add_argument("--gemini-model", default=DEFAULT_MODEL)
+    parser.add_argument("--council-html", type=Path, help="Import only a locally saved Council calendar HTML file")
+    parser.add_argument("--council-only", action="store_true", help="Fetch only the NYC Council calendar")
     parser.add_argument("--normalize-locations-only", action="store_true",
                         help="clean existing location fields without fetching listings or calling Gemini")
     args = parser.parse_args(argv)
@@ -1192,8 +1283,10 @@ def main(argv=None):
                 return 0
             with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
                 jobs = {
-                    source: pool.submit(list, parser(url, source, borough))
+                    source: (pool.submit(saved_council, args.council_html, url) if args.council_html
+                             else pool.submit(list, parser(url, source, borough)))
                     for source, url, parser, borough in SOURCES
+                    if not (args.council_only or args.council_html) or source == "NYC Council"
                 }
                 # Fetch concurrently but import in a consistent source order.
                 # A source can commit partial success even when another fails.

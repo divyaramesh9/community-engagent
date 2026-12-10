@@ -110,7 +110,6 @@
     box-shadow: inset 0 0 0 2px oklch(0.45 0.1 158), inset 0 0 0 3.5px oklch(0.97 0 0 / .9); }
   html:is([data-navkind="signs"], [data-navblock="signs"]) nav.views button:hover { background: oklch(0.39 0.1 158); color: #fff; }
   html:is([data-navkind="signs"], [data-navblock="signs"]) nav.views button[aria-current] { background: oklch(0.33 0.09 158); box-shadow: inset 0 0 0 2px oklch(0.33 0.09 158), inset 0 0 0 3.5px #fff, 0 3px 0 oklch(0.62 0.16 28); }
-  html:is([data-navkind="signs"], [data-navblock="signs"]) nav.views .count { background: #fff; color: oklch(0.33 0.09 158); }
   /* Subway line: the sections are stops on one hand-drawn line. */
   html:is([data-navkind="subway"], [data-navkind="awning"], [data-navkind="chalk"], [data-navkind="brownstones"]) header { position: relative; }
   html:is([data-navkind="chalk"], [data-navkind="brownstones"]) .bar { position: relative; z-index: 1; }
@@ -158,7 +157,6 @@
   html[data-navkind="chalk"] nav.views button, html[data-navkind="chalk"] nav.views button[aria-current] { height: 46px; padding: 0 18px; background: none;
     box-shadow: none; color: oklch(0.93 0.01 90); font: 400 25px/1 var(--hand); }
   html[data-navkind="chalk"] nav.views button[aria-current] { color: oklch(0.93 0.1 95); }
-  html[data-navkind="chalk"] nav.views .count { background: oklch(0.93 0.1 95); color: oklch(0.3 0.01 250); font-family: var(--serif); }
   html[data-navkind="chalk"] #newchat { background: none; color: oklch(0.95 0.01 90); border: 2px dashed oklch(0.85 0.01 90 / .7); }
   /* Brownstone row: hand-drawn rowhouses, with the sections as lit windows. */
   html[data-navkind="brownstones"] header { background: oklch(0.93 0.035 230); border-bottom: 2px solid oklch(0.35 0.03 45); }
@@ -236,14 +234,12 @@
   html[data-navtab="icons"] nav.views button:hover .navic { color: var(--ink); }
   html[data-navtab="icons"] nav.views button[aria-current="page"] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px 0 var(--tab-accent); }
   html[data-navtab="icons"] nav.views button[aria-current="page"] .navic { color: var(--tab-accent); }
-  html[data-navtab="icons"] nav.views .count { background: var(--tab-accent); }
   html[data-navtab="highlight"] nav.views button[aria-current="page"] { box-shadow: none;
     background: linear-gradient(176deg, transparent 33%, oklch(0.92 0.11 95) 34%, oklch(0.9 0.12 92) 66%, transparent 67%) no-repeat 50% 50% / calc(100% - 8px) 100%; }
   html[data-navtab="segment"] nav.views { height: 36px; align-self: center; gap: 0; border: 1.5px solid var(--line-2); }
   html[data-navtab="segment"] nav.views button { padding: 0 16px; box-shadow: none; }
   html[data-navtab="segment"] nav.views button + button { border-left: 1.5px solid var(--line-2); }
   html[data-navtab="segment"] nav.views button[aria-current="page"] { background: var(--ink); color: #fff; box-shadow: none; }
-  html[data-navtab="segment"] nav.views button[aria-current="page"] .count { background: #fff; color: var(--ink); }
   html[data-navtab="ink"] nav.views button[aria-current="page"] { box-shadow: inset 0 -2px 0 var(--ink); }
   /* New chat styles. */
   html[data-newchat="ink"] #newchat { background: var(--ink); border-color: var(--ink); color: #fff; }
@@ -251,8 +247,6 @@
   html[data-newchat="text"] #newchat { background: none; border-color: transparent; padding: 0 6px; color: var(--ink); }
   html[data-newchat="text"] #newchat:hover { text-decoration: underline; text-underline-offset: 4px; }
   html:is([data-newchat="ink"], [data-newchat="text"]) #newchat::before { content: "+"; font: 400 19px/1 var(--serif); margin-top: -2px; }
-  .count { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; margin-left: 6px;
-           font: 600 11px/1 var(--sans); background: oklch(0.6 0.16 28); color: #fff; border-radius: 9px; }
 
   /* ---------- views ---------- */
   .view { flex: 1; min-height: 0; }
@@ -835,6 +829,10 @@
 
   /* ---------- calendar pop-up ---------- */
   .caldlg { border: 0; padding: 0; background: transparent; width: min(980px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow: visible; }
+  #eventDialog { width: min(540px, calc(100vw - 32px)); }
+  #eventCalendarBody { padding: 16px; overflow: auto; max-height: calc(100dvh - 130px); }
+  #eventSlot { display: block; width: 100%; margin: 8px 0; }
+  #eventCalendarBody [hidden] { display: none; }
   .caldlg::backdrop { background: rgba(28, 27, 25, .35); backdrop-filter: blur(2px); }
   .caldlg[open] .cal-shell { animation: dlgin .25s cubic-bezier(.2,.8,.3,1.2); }
   @keyframes dlgin { from { transform: translateY(12px) rotate(-.6deg); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -849,6 +847,21 @@
   .dailydlg .deck { margin-top: 20px; }
   .dailydlg .deck:focus-visible .dcard:last-child { outline: none; }
   .dailydlg .dcard .savebtn { display: none; }
+  .dailydlg .dcard .saved-add {
+    align-self: flex-start;
+    margin-top: 8px;
+    background: rgb(0 0 0 / 14%);
+    border-color: rgb(255 255 255 / 76%);
+    color: #fff;
+  }
+  .dailydlg .dcard .saved-add:hover:not(:disabled) {
+    background: rgb(0 0 0 / 24%);
+    border-color: #fff;
+  }
+  .dailydlg .dcard .saved-add:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
   .dailydlg .deck-stage { height: clamp(280px, calc(100vh - 320px), 400px); }
   .dailydlg .dc-title { font-size: clamp(24px, 2.8vw, 34px); }
   /* The text column sits in the middle of the card's height. */
@@ -1076,8 +1089,8 @@
   .topic.on { background: var(--t); color: #fff; }
   .topic.on .tcheck { color: var(--t-strong); border-color: #fff; transform: rotate(-8deg) scale(1.1); }
   .addtopic { display: flex; gap: 8px; margin-top: 14px; }
-  .addtopic input, .ask-form input { flex: 1; min-width: 0; height: 36px; border: 1px solid var(--line-2); border-radius: 0; padding: 0 12px; font-size: 15px; outline: none; background: var(--surface); }
-  .addtopic input:focus, .ask-form input:focus { border-color: var(--ink); }
+  .addtopic input { flex: 1; min-width: 0; height: 36px; border: 1px solid var(--line-2); border-radius: 0; padding: 0 12px; font-size: 15px; outline: none; background: var(--surface); }
+  .addtopic input:focus { border-color: var(--ink); }
   .boros { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
   .boro { position: relative; height: 52px; border: 0; border-radius: 0; background: var(--sunken); color: var(--ink); font: 600 17px/1 var(--serif); cursor: pointer;
           transition: transform .2s cubic-bezier(.2,.8,.3,1.5), background .2s, color .2s; }
@@ -1210,8 +1223,8 @@
   .badge.on { background: var(--ok-wash); color: var(--ok); } .badge.bad { background: var(--err-wash); color: var(--err); }
   .mono { font: 12.5px/1.45 var(--mono); }
   .src-run { margin: 0 0 6px; font-size: 13.5px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .src-acts { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-  .src-acts .src-run { margin: 0; }
+  .src-acts { display: flex; align-items: stretch; gap: 8px; max-width: 100%; }
+  .src-acts .btn.sm { height: auto; min-height: 32px; padding: 5px 10px; white-space: normal; }
   .src-note { margin: -4px 0 12px; font-size: 13.5px; }
   .src-note.bad { color: oklch(0.5 0.16 28); }
   .src { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
@@ -1300,39 +1313,6 @@
   .intro-dots i.on { width: 24px; background: var(--ink); }
   .intro-topics > *, .intro-boros > * { animation: tilein .45s cubic-bezier(.2,.8,.3,1.4) both; animation-delay: calc(var(--i, 0) * 35ms + 120ms); }
   @keyframes tilein { from { opacity: 0; transform: translateY(14px) rotate(-3deg) scale(.92); } }
-  body.intro-open .askfab { display: none; }
-
-  /* ---------- ask helper ---------- */
-  .askfab { position: fixed; right: 22px; bottom: 22px; z-index: 40; display: inline-flex; align-items: center; gap: 8px; height: 52px; padding: 0 22px 0 16px;
-            border: 0; border-radius: 0; background: var(--ink); color: #fff; font: 700 24px/1 var(--hand); cursor: pointer;
-            box-shadow: 0 8px 24px rgba(28,27,25,.28); transition: transform .22s cubic-bezier(.2,.8,.3,1.6);
-            animation: fabin .55s cubic-bezier(.2,.8,.3,1.5) .4s both; }
-  .askfab[hidden] { display: none; }
-  .askfab:hover { transform: translateY(-3px) rotate(-3deg); }
-  .askfab-icon svg { width: 22px; height: 22px; display: block; }
-  @keyframes fabin { from { opacity: 0; transform: translateY(30px) scale(.6); } }
-  .askdrawer { position: fixed; right: 22px; bottom: 86px; z-index: 41; width: min(400px, calc(100vw - 32px)); max-height: min(560px, calc(100vh - 120px));
-               display: flex; flex-direction: column; background: var(--surface); border-radius: 0; border: 1.5px solid var(--line);
-               box-shadow: 0 18px 50px rgba(28,27,25,.22); transform-origin: bottom right; transform: translateY(16px) scale(.94); opacity: 0;
-               transition: transform .3s cubic-bezier(.2,.8,.3,1.25), opacity .2s; }
-  .askdrawer.open { transform: none; opacity: 1; }
-  .ask-head { display: flex; justify-content: space-between; align-items: baseline; padding: 16px 18px 6px; }
-  .ask-head h2 { font: 600 20px var(--serif); margin: 0; }
-  .ask-log { flex: 1; overflow: auto; padding: 4px 18px; display: flex; flex-direction: column; gap: 8px; scroll-behavior: smooth; }
-  .ask-log:empty { display: none; }
-  .ask-msg { max-width: 88%; padding: 9px 12px; border-radius: 0; font-size: 14.5px; line-height: 1.45; animation: msgin .32s cubic-bezier(.2,.8,.3,1.25) both; }
-  .ask-msg.me { align-self: flex-end; background: var(--ink); color: #fff; border-bottom-right-radius: 4px; }
-  .ask-msg.bot { align-self: flex-start; background: var(--sunken); border-bottom-left-radius: 4px; }
-  .ask-msg.err { background: var(--err-wash); color: var(--err); }
-  .ask-msg.pending { color: var(--muted); }
-  @keyframes msgin { from { opacity: 0; transform: translateY(8px) scale(.96); } }
-  .ask-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-  .ask-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 18px 10px; }
-  .chip { border: 1px solid var(--line-2); background: var(--surface); border-radius: 0; padding: 6px 11px; font: 500 13px/1.3 var(--sans); cursor: pointer;
-          text-align: left; color: var(--ink); transition: transform .18s cubic-bezier(.2,.8,.3,1.6), border-color .15s; }
-  .chip:hover { border-color: var(--ink); transform: translateY(-1px) rotate(-1deg); }
-  .ask-form { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
-
   /* ---------- toast ---------- */
   .toast { position: fixed; left: 50%; bottom: 26px; z-index: 90; max-width: calc(100vw - 32px); transform: translate(-50%, 30px); opacity: 0; pointer-events: none;
            background: var(--ink); color: #fff; padding: 11px 18px; border-radius: 0; font: 500 14px var(--sans); box-shadow: 0 10px 30px rgba(0,0,0,.2);
@@ -1345,7 +1325,7 @@
   .view.enter { animation: viewin .4s cubic-bezier(.2,.8,.3,1) both; }
   @keyframes viewin { from { opacity: 0; transform: translateY(12px); } }
   .scroll, .panel, #log { scroll-behavior: smooth; }
-  .btn:not(:disabled):active, .textbtn:active, .chip:active, .topic:active, .boro:active, .mode:active, .plink:active, .askfab:active { transform: scale(.96); }
+  .btn:not(:disabled):active, .textbtn:active, .topic:active, .boro:active, .mode:active, .plink:active { transform: scale(.96); }
   .boing { animation: boing .5s cubic-bezier(.3,1.6,.5,1); }
   @keyframes boing { 35% { transform: scale(1.07) rotate(-2deg); } 70% { transform: scale(.98) rotate(1deg); } }
   /* In the preferences box only Interests tiles pop; every other tab's buttons stay put when pressed or hovered. */
@@ -1367,7 +1347,7 @@
   .mday .mnum { transition: transform .25s cubic-bezier(.2,.8,.3,1.6); }
   .mday:hover .mnum { transform: scale(1.18) rotate(-6deg); }
   @media (prefers-reduced-motion: reduce) {
-    .rv { opacity: 1; transform: none; } .view.enter, .intro, .intro-card, .intro-topics > *, .intro-boros > *, .askfab, .ask-msg, .boing { animation: none; }
+    .rv { opacity: 1; transform: none; } .view.enter, .intro, .intro-card, .intro-topics > *, .intro-boros > *, .boing { animation: none; }
     * { scroll-behavior: auto !important; }
   }
 
@@ -1413,7 +1393,6 @@
     .boros { grid-template-columns: repeat(2, minmax(0, 1fr)); } .topics { grid-template-columns: repeat(2, minmax(0, 1fr)); } .topic { font-size: 14px; padding: 8px 10px; }
     .seg { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .intro-title { font-size: 42px; } .intro-q { font-size: 28px; } .intro-card.wide { padding: 20px; }
-    .askfab { right: 14px; bottom: 14px; } .askdrawer { right: 16px; bottom: 76px; }
     .savebar { flex-wrap: wrap; justify-content: flex-start; }
     .cal-body { grid-template-columns: minmax(0, 1fr); } .cal-shell { padding: 18px; }
     .saveditem { grid-template-columns: 56px minmax(0, 1fr); } .saved-acts { grid-column: 2; }
@@ -1429,7 +1408,7 @@
       <a class="brand" href="#" id="brand"><span><b>NYC</b> Community EngAgent</span></a>
       <nav class="views" aria-label="Sections">
         <button data-view="chat" aria-current="page" style="--tab-h: 250"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1Z"/></svg>Explore</button>
-        <button data-view="prefs" style="--tab-h: 340"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.8 4.2-5.6 7.5-5.6s6.1 1.8 7.5 5.6"/></svg>Profile<span class="count" id="calCount" hidden></span></button>
+        <button data-view="prefs" style="--tab-h: 340"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4.5 20.5c1.4-3.8 4.2-5.6 7.5-5.6s6.1 1.8 7.5 5.6"/></svg>Profile</button>
         <button data-view="status" style="--tab-h: 155"><svg class="navic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12.5h4l2.5-6 4 11 2.5-5H21"/></svg>Status</button>
       </nav>
       <span class="spacer"></span>
@@ -1475,14 +1454,6 @@
 <!-- ============ Opening intro ============ -->
 <div class="intro" id="intro" hidden role="dialog" aria-modal="true" aria-labelledby="introTitle"></div>
 
-<!-- ============ Ask helper (every page but Explore) ============ -->
-<button class="askfab" id="askFab" aria-expanded="false" aria-controls="askDrawer" hidden><span class="askfab-icon" aria-hidden="true"></span><span>Ask</span></button>
-<aside class="askdrawer" id="askDrawer" hidden aria-label="Ask the assistant">
-  <div class="ask-head"><h2 id="askTitle">Ask anything</h2><button class="textbtn" id="askClose">Close</button></div>
-  <div class="ask-log" id="askLog" aria-live="polite"></div>
-  <div class="ask-chips" id="askChips"></div>
-  <form class="ask-form" id="askForm"><input id="askInput" autocomplete="off"><button class="btn solid sm" id="askSend">Ask</button></form>
-</aside>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <!-- ============ Calendar pop-up ============ -->
@@ -1490,6 +1461,15 @@
   <div class="daily-shell">
     <div class="daily-head"><div><h2 id="dailyTitle">Today’s picks</h2><p class="daily-date" id="dailyDate"></p></div><button class="textbtn" id="dailyClose">Close</button></div>
     <div id="dailyDeck"></div>
+  </div>
+</dialog>
+<dialog id="eventDialog" class="caldlg" aria-labelledby="eventDialogTitle">
+  <div class="cal-shell">
+    <div class="cal-head">
+      <h2 id="eventDialogTitle">Add to calendar</h2>
+      <button type="button" class="textbtn" id="eventClose">Close</button>
+    </div>
+    <div id="eventCalendarBody"></div>
   </div>
 </dialog>
 <dialog id="calDialog" class="caldlg" aria-labelledby="calTitle">
@@ -1554,7 +1534,9 @@
         <section class="pcard ppanel" id="ptWhen" style="--th: 70" data-art="sun" role="tabpanel" aria-labelledby="ptWhenTab" inert>
           <div class="pcard-head"><h2>When and how</h2></div>
           <div class="field"><span class="flabel" data-i="clock">When you’re free</span><div class="seg" id="pWhen" role="radiogroup" aria-label="When you're free"></div></div>
+          <label class="switch" id="pWhenOnlyWrap"><input type="checkbox" id="pWhenOnly"><span class="track" aria-hidden="true"></span><span>Only show events during this window</span></label>
           <div class="field"><span class="flabel" data-i="people">How you take part</span><div class="seg" id="pAttend" role="radiogroup" aria-label="In person or online"></div></div>
+          <label class="switch" id="pAttendOnlyWrap"><input type="checkbox" id="pAttendOnly"><span class="track" aria-hidden="true"></span><span>Only show events with this attendance option</span></label>
         </section>
         <section class="pcard ppanel" id="ptTravel" style="--th: 28" data-art="train" role="tabpanel" aria-labelledby="ptTravelTab" inert>
           <div class="pcard-head"><h2>Getting there</h2></div>
@@ -1566,6 +1548,7 @@
           <div class="field"><span class="flabel" data-i="timer">Longest trip</span>
             <div class="range"><input type="range" id="pTrip" min="10" max="125" step="5" aria-label="Longest trip in minutes"><output id="pTripOut" for="pTrip"></output></div>
           </div>
+          <label class="switch" id="pTripOnlyWrap"><input type="checkbox" id="pTripOnly"><span class="track" aria-hidden="true"></span><span>Only show events within this travel time</span></label>
         </section>
         <section class="pcard ppanel" id="ptCalendar" style="--th: 320" data-art="calendar" role="tabpanel" aria-labelledby="ptCalendarTab" inert>
           <div class="pcard-head"><h2>Your calendar</h2></div>
@@ -1595,7 +1578,8 @@
     <div class="sgrid">
       <div class="stiles" id="sTiles"></div>
       <section class="stat-card sources-card">
-        <div class="scard-head"><h2>Event sources</h2><div class="src-acts"><span class="src-run" id="srcRun"></span><button class="btn sm" id="srcScrape">Re-scrape events</button></div></div>
+        <div class="scard-head"><h2>Event sources</h2><div class="src-acts"><button class="btn sm" id="srcScrape">Re-scrape events</button><button class="btn sm" id="srcEnrich">Re-scrape with Gemini</button></div></div>
+        <div class="src-run" id="srcRun"></div>
         <p class="src-note" id="srcNote" role="status" aria-live="polite" hidden></p>
         <div id="freshness" class="srcgrid muted">Loading…</div>
       </section>
@@ -1712,6 +1696,7 @@ function recoverSession() {
     recovering = (async () => {
       await createSession();
       chats.clear(); $('log').textContent = ''; $('panels').textContent = ''; currentId = '';
+      showDraft();
       await loadChats(true, view !== 'chat');
       notice(current(), 'Looks like the app restarted, so your chats started fresh. Your calendar and ' +
         'profile are all still here.');
@@ -1757,7 +1742,6 @@ function showView(next) {
     if (!node.hidden && was) { node.classList.remove('enter'); void node.offsetWidth; node.classList.add('enter'); node.scrollTop = 0; }
   }
   if (next === 'prefs' && !profileDirty()) { draft = draftFrom(savedPrefs); renderProfile(); }
-  syncAsk();
   if (next === 'prefs') { loadCalendar(); loadPrefs(); }
   if (next === 'status') { loadHealth(); loadFreshness(); renderTrace(); renderLocalInfo(); checkScrape(); }
   if (next === 'chat') { scrollToEnd(); $('input').focus(); }
@@ -1776,7 +1760,7 @@ $('mtabChat').onclick = () => showPane('chat');
 $('mtabResults').onclick = () => showPane('results');
 
 /* ================= chats ================= */
-/** chat_id -> {id, title, el, panel, busy, loaded, debug, relax, preview, pointer, recommended} */
+/** chat_id -> {id, title, el, panel, busy, loaded, debug, relax, preview, pointer, recommended, draft} */
 const chats = new Map();
 let currentId = localStorage.getItem('cea_chat') || '';
 const current = () => chats.get(currentId);
@@ -1808,7 +1792,7 @@ function ensureChat(id, title) {
   if (!chat) {
     chat = {id, title, el: el('div', {class: 'thread', hidden: true}),
             panel: el('div', {class: 'panel', hidden: true}), busy: false, loaded: false,
-            debug: null, relax: null, preview: null, pointer: null, recommended: false};
+            debug: null, relax: null, preview: null, pointer: null, recommended: false, draft: ''};
     chats.set(id, chat);
     $('log').append(chat.el);
     $('panels').append(chat.panel);
@@ -1843,6 +1827,7 @@ async function showChat(id, useRaw, stay) {
   if (!chat) return;
   currentId = id;
   localStorage.setItem('cea_chat', id);
+  showDraft();
   for (const other of chats.values()) { other.el.hidden = other.id !== id; other.panel.hidden = other.id !== id; }
   renderChatList(); renderTrace(); updateComposer(); renderHomePicks();
   if (view !== 'chat' && !stay) showView('chat');
@@ -2062,7 +2047,14 @@ function appliedFilters(applied, heading) {
       : f.date_from && f.date_to ? prettyDate(f.date_from)
       : f.date_from ? 'from ' + prettyDate(f.date_from) : 'until ' + prettyDate(f.date_to));
   }
-  if (Array.isArray(f.weekdays) && f.weekdays.length) add('Days', f.weekdays.map(d => WEEKDAYS[d] || d).join(', '));
+  if (Array.isArray(f.weekdays) && f.weekdays.length) {
+    const days = [...new Set(f.weekdays)].sort((a, b) => a - b);
+    const key = days.join(',');
+    if (days.length < 7) {
+      add('Days', key === '0,1,2,3,4' ? 'Weekdays' :
+        key === '5,6' ? 'Weekends' : days.map(d => WEEKDAYS[d] || d).join(', '));
+    }
+  }
   if (f.start_time_from || f.start_time_to) {
     add('Starts', (f.start_time_from ? 'after ' + prettyTime(f.start_time_from) : '') +
       (f.start_time_from && f.start_time_to ? ', ' : '') +
@@ -2888,8 +2880,51 @@ function sketchFrame(target, radius, width) {
 let bookmarks = [];
 try { bookmarks = JSON.parse(localStorage.getItem('cea_saved') || '[]'); if (!Array.isArray(bookmarks)) bookmarks = []; } catch (_) { bookmarks = []; }
 function storeBookmarks() { try { localStorage.setItem('cea_saved', JSON.stringify(bookmarks)); } catch (_) {} }
+function allSlotsOnCalendar(firstId, slots, title, place) {
+  const day = nyDay();
+  const clock = nyClock(Date.now());
+  const upcoming = slots.filter(slot => {
+    if (!slot.start_date || !slot.start_time) return true;
+    return slot.start_date > day ||
+      (slot.start_date === day && slot.start_time.slice(0, 5) >= clock);
+  });
+  if (!upcoming.length) return false;
+  return upcoming.every(slot => {
+    const id = slot.event_id ?? (slot === slots[0] ? firstId : null);
+    return calendarEntries.some(entry => {
+      if (!Number.isInteger(entry.event_id)) return false;
+      if (Number.isInteger(id)) return entry.event_id === id;
+      // Older bookmarks only stored an ID for the first shift.
+      return slot.start_date && slot.start_time &&
+        normTitle(entry.title) === normTitle(title) &&
+        isoNY(entry.starts_at) === slot.start_date &&
+        nyClock(entry.starts_at) === slot.start_time.slice(0, 5) &&
+        (!entry.location || !place || place === 'Location not published' ||
+          normTitle(entry.location) === normTitle(place));
+    });
+  });
+}
+function infoOnCalendar(info) {
+  const saved = bookmarks.find(b => b.key === groupKey(info.card));
+  const rows = saved ? saved.dates : info.rows;
+  return allSlotsOnCalendar(saved ? saved.event_id : info.card.event_id, rows,
+    info.card.title, saved ? saved.place : placeOf(info.rows[0] || info.card, info.card));
+}
+/** Remove a bookmark once every upcoming shift is on the calendar. */
+function removeCalendarBookmarks() {
+  const remaining = bookmarks.filter(b => !allSlotsOnCalendar(b.event_id, b.dates, b.title, b.place));
+  if (remaining.length === bookmarks.length) return;
+  bookmarks = remaining;
+  storeBookmarks();
+  const summary = document.querySelector('#dailyDeck .daily-tickets')?.closest('.daily-done');
+  if (summary) summary.replaceWith(dailyDone(dailyInfos().filter(isSaved)));
+}
 function isSaved(info) { return bookmarks.some(b => b.key === groupKey(info.card)); }
 function toggleSaved(info, quiet) {
+  if (infoOnCalendar(info)) {
+    if (!quiet) toast('This event is already on your calendar.');
+    return;
+  }
   const key = groupKey(info.card);
   if (bookmarks.some(b => b.key === key)) bookmarks = bookmarks.filter(b => b.key !== key);
   else {
@@ -2897,7 +2932,7 @@ function toggleSaved(info, quiet) {
     bookmarks.unshift({key, event_id: Number.isInteger(first.event_id) ? first.event_id : null,
       title: String(info.card.title || 'Community event'), organizer: info.card.organizer ? String(info.card.organizer) : '',
       place: placeOf(first, info.card), tone: info.tone, scene: info.scene,
-      dates: info.rows.map(r => ({start_date: r.start_date || null, start_time: r.start_time || null, end_time: r.end_time || null}))});
+      dates: info.rows.map(r => ({event_id: r.event_id, start_date: r.start_date || null, start_time: r.start_time || null, end_time: r.end_time || null}))});
   }
   storeBookmarks();
   const nowSaved = !!bookmarks.find(b => b.key === key);
@@ -2925,13 +2960,17 @@ function bookmarkIcon(filled) {
   return svg;
 }
 function paintSave(btn, saved) {
+  const planned = infoOnCalendar(btn._info);
+  saved = saved && !planned;
+  btn.disabled = planned;
   btn.classList.toggle('on', saved);
   btn.setAttribute('aria-pressed', String(saved));
-  btn.title = saved ? 'Saved. Tap to remove.' : 'Save for later';
-  btn.replaceChildren(bookmarkIcon(saved), el('span', {text: saved ? 'Saved' : 'Save'}));
+  btn.title = planned ? 'On your calendar' : saved ? 'Saved. Tap to remove.' : 'Save for later';
+  btn.replaceChildren(bookmarkIcon(saved), el('span', {text: planned ? 'On calendar' : saved ? 'Saved' : 'Save'}));
 }
 function saveButton(info) {
   const btn = el('button', {class: 'savebtn', 'data-key': groupKey(info.card)});
+  btn._info = info;
   paintSave(btn, isSaved(info));
   btn.onclick = event => { event.stopPropagation(); toggleSaved(info); };
   btn.addEventListener('pointerdown', event => event.stopPropagation());
@@ -2966,8 +3005,11 @@ function renderSaved() {
         el('div', {class: 'saved-title', text: b.title}),
         el('div', {class: 'saved-sub', text: when + ', ' + b.place})),
       el('div', {class: 'saved-acts'},
-        onCal ? el('button', {class: 'saved-ok', type: 'button', title: 'Open your calendar on this day', text: '✓ On your calendar', onclick: () => openCalendar(isoNY(onCal.starts_at))})
-              : el('button', {class: 'btn sm saved-add', text: 'Add to calendar', onclick: () => goToEvent(b.title, b.key)}),
+        el('button', {class: 'btn sm saved-add', text: onCal ? 'View times' : 'Add to calendar',
+          onclick: () => openEventCalendar(b.title, {
+            event_ids: [b.event_id, ...b.dates.map(d => d.event_id)], key: b.key,
+            dates: b.dates.filter(d => !Number.isInteger(d.event_id)),
+          })}),
         el('button', {class: 'textbtn', text: 'Remove', onclick: remove})));
   }));
 }
@@ -3078,7 +3120,6 @@ const ICONS = {
   bike: 'M5.5 14a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM18.5 14a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM5.5 17.5L9 10h6l3.5 7.5M9 10l3 7.5M14 6h2.5l-1.5 4',
   car: 'M5 17h14M3 17v-4l2.2-5h13.6L21 13v4M7 17v2.5M17 17v2.5M7 13.5h.01M17 13.5h.01',
   calendar: 'M7 3v3M17 3v3M4 8h16M5 5h14a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z',
-  chat: 'M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z',
   people: 'M16 20v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 18.5V20M13.5 7.5a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0zM20 20v-1.5a3.5 3.5 0 0 0-2.5-3.35M15.5 4.2a3.5 3.5 0 0 1 0 6.6',
 };
 function icon(name) {
@@ -3148,22 +3189,95 @@ function ecard(chat, info) {
   }
   const times = el('div', {class: 'times'}, el('div', {class: 'times-head', text: rows.length > 1 ? 'Select a time' : 'Time'}));
   const sameDay = rows.every(o => o.start_date && o.start_date === rows[0].start_date);
-  rows.forEach((occ, i) => times.append(slot(chat, occ, card, info.rowNums[i], sameDay)));
+  rows.forEach((occ, i) => times.append(slot(chat, occ, card, info.rowNums[i], sameDay, i === 0)));
   root.append(body, times);
   return root;
 }
-function slot(chat, occ, card, position, sameDay) {
+// Optional details are fetched only for visible time slots. Keep each request
+// tied to the result that supplied its times, even when the user changes chats.
+const detailTokens = new WeakMap();
+const detailQueue = [];
+let detailRequests = 0;
+function fetchVisibleDetails() {
+  while (detailRequests < 4 && detailQueue.length) {
+    const {node, occ, token, kind, paint} = detailQueue.shift();
+    if (!node.isConnected) continue;
+    detailRequests++;
+    const fallback = kind === 'travel' ? {travel_status: 'service_failure'} :
+      {weather: {status: 'forecast_unavailable'}};
+    post('/api/event-details', null, {token, event_id: occ.event_id, kind})
+      .then(details => Object.assign(occ, Object.keys(details).length ? details : fallback))
+      .catch(() => Object.assign(occ, fallback))
+      .finally(() => {
+        if (node.isConnected) paint();
+        detailRequests--;
+        fetchVisibleDetails();
+      });
+  }
+}
+function queueEventDetails(node) {
+  if (!node.isConnected || !node._displayDetails) return;
+  detailObserver.unobserve(node);
+  const {kinds, ...request} = node._displayDetails;
+  delete node._displayDetails;
+  for (const kind of kinds) detailQueue.push({node, ...request, kind});
+  fetchVisibleDetails();
+}
+const detailObserver = new IntersectionObserver(entries => {
+  for (const entry of entries) if (entry.isIntersecting) queueEventDetails(entry.target);
+});
+function watchEventDetails(node, occ, card, paint, first = false) {
+  const config = detailTokens.get(occ) || detailTokens.get(card);
+  if (!config || !Number.isInteger(occ.event_id)) return;
+  const kinds = config.kinds.filter(kind => kind === 'travel' ?
+    !isNum(occ.travel_minutes) && !occ.travel_status : !occ.weather);
+  if (!kinds.length) return;
+  node._displayDetails = {occ, token: config.token, kinds, paint};
+  node.dataset.displayDetails = '';
+  detailObserver.observe(node);
+  // Prime the first slot when the card's panel is visible after rendering.
+  if (first) requestAnimationFrame(() => {
+    const rect = node.getBoundingClientRect();
+    if (rect.width && rect.height && rect.bottom > 0 && rect.top < innerHeight) {
+      queueEventDetails(node);
+    }
+  });
+}
+function eventTravelNote(occ) {
+  if (isNum(occ.travel_minutes)) return occ.travel_minutes > 0 ?
+    'about ' + Math.round(occ.travel_minutes) + ' min away' : '';
+  if (occ.travel_status === 'no_route') return 'No travel route found';
+  if (occ.travel_status === 'missing_key') return 'Travel estimates not set up';
+  if (occ.travel_status === 'location_unavailable') return 'Travel time unavailable for this location';
+  if (occ.travel_status) return 'Travel estimate unavailable';
+  const config = detailTokens.get(occ);
+  return config?.kinds.includes('travel') ? 'Checking travel time…' : '';
+}
+function eventForecastNote(occ) {
+  const weather = weatherSummary(occ.weather);
+  if (weather?.known) return 'Forecast at start: ' + weather.text;
+  if (isNum(occ.precipitation_probability)) return occ.precipitation_probability + '% chance of rain';
+  if (occ.weather) return weather?.text || '';
+  const config = detailTokens.get(occ);
+  return config?.kinds.includes('weather') ? 'Checking forecast…' : '';
+}
+
+function slot(chat, occ, card, position, sameDay, first) {
   const row = el('div', {class: 'slot', 'data-eid': Number.isInteger(occ.event_id) ? String(occ.event_id) : ''});
   const pick = el('div', {class: 'pick'});
   row.append(pick);
   const info = el('div', {class: 'slotinfo'});
   row.append(info);
-  const where = [placeOf(occ, card)];
-  if (isNum(occ.travel_minutes) && occ.travel_minutes > 0) where.push('about ' + Math.round(occ.travel_minutes) + ' min away');
-  info.append(el('span', {class: 'where', text: where.join(', ')}));
-  const weather = weatherSummary(occ.weather);
-  if (weather && weather.known) info.append(el('span', {class: 'wxline', text: 'Forecast at start: ' + weather.text}));
-  else if (isNum(occ.precipitation_probability)) info.append(el('span', {class: 'wxline', text: occ.precipitation_probability + '% chance of rain'}));
+  const where = el('span', {class: 'where'});
+  const forecast = el('span', {class: 'wxline'});
+  const paintDetails = () => {
+    where.textContent = [placeOf(occ, card), eventTravelNote(occ)].filter(Boolean).join(', ');
+    forecast.textContent = eventForecastNote(occ);
+    forecast.hidden = !forecast.textContent;
+  };
+  paintDetails();
+  info.append(where, forecast);
+  watchEventDetails(info, occ, card, paintDetails, first);
   const own = (occ.source_urls || []).filter(url => !(card.source_urls || []).includes(url));
   const ownRegister = occ.registration_url && occ.registration_url !== card.registration_url ? link(occ.registration_url, 'Register') : null;
   if (own.length || ownRegister) {
@@ -3194,9 +3308,7 @@ function slot(chat, occ, card, position, sameDay) {
     addBtn.onclick = async () => {
       const entry = addBtn._match();
       if (entry) { openCalendar(isoNY(entry.starts_at)); return; }
-      say(''); addBtn.disabled = true;
-      await proposeAdd(chat, id, say);
-      addBtn.disabled = false;
+      await openEventCalendar(card.title, {event_ids: [id]});
     };
     markAdded(addBtn);
     // One stable action_id per dismiss control: a user retry of the same click reuses it.
@@ -3261,7 +3373,7 @@ function rememberSeen(key) {
   for (const old of keys.slice(0, Math.max(0, keys.length - 300))) delete seen[old];
   try { localStorage.setItem('cea_dailyseen', JSON.stringify(seen)); } catch (_) {}
 }
-const dailyInfos = () => daily ? cardInfos(daily.cards) : [];
+const dailyInfos = () => daily ? cardInfos(daily.cards).filter(info => !infoOnCalendar(info)) : [];
 const dailyLeft = () => dailyInfos().filter(info => !daily.done[groupKey(info.card)]).length;
 /** Pick today's set from the day's suggestions: upcoming events not swiped before and not saved, one of each kind
     of event in turn so the set is mixed. When every suggestion has been swiped on an earlier day, the ones seen
@@ -3275,7 +3387,7 @@ function curateDaily(cards, refresh) {
   const keptCards = kept ? kept.cards.filter(card => kept.done[groupKey(card)]) : [];
   const keptKeys = new Set(keptCards.map(groupKey));
   const seen = dailySeen();
-  const all = withoutGoogleClashes(cardInfos(cards)).filter(info => !keptKeys.has(groupKey(info.card)) && !isSaved(info) &&
+  const all = withoutGoogleClashes(cardInfos(cards)).filter(info => !keptKeys.has(groupKey(info.card)) && !isSaved(info) && !infoOnCalendar(info) &&
     info.rows.some(r => !r.start_date || r.start_date >= today));
   let pool = all.filter(info => !seen[groupKey(info.card)]);
   if (!pool.length) pool = all.slice().sort((a, b) => String(seen[groupKey(a.card)]).localeCompare(String(seen[groupKey(b.card)])));
@@ -3289,8 +3401,12 @@ function curateDaily(cards, refresh) {
   while (order.length < room && [...byTone.values()].some(list => list.length))
     for (const list of byTone.values()) if (list.length && order.length < room) order.push(list.shift());
   daily = {day: today, done: kept ? Object.fromEntries(Object.entries(kept.done).filter(([k]) => keptKeys.has(k))) : {},
-    cards: keptCards.concat(order.map(info => Object.assign({}, info.card,
-      {occurrences: info.card.occurrences || info.rows.length > 1 ? info.rows : info.card.occurrences})))};
+    cards: keptCards.concat(order.map(info => {
+      const card = {...info.card, occurrences: info.card.occurrences || info.rows.length > 1 ? info.rows : info.card.occurrences};
+      const token = detailTokens.get(info.card);
+      if (token) detailTokens.set(card, token);
+      return card;
+    }))};
   storeDaily();
   paintDailyEntry();
 }
@@ -3337,7 +3453,7 @@ function openDaily() {
       if (dir > 0 && !isSaved(info)) toggleSaved(info, true);
       paintDailyEntry();
     },
-    onPick: info => { $('dailyDialog').close(); goToEvent(info.card.title, groupKey(info.card)); },
+    onPick: info => openPickCalendar(info),
   }));
   const dialog = $('dailyDialog');
   if (!dialog.open) dialog.showModal();
@@ -3345,6 +3461,7 @@ function openDaily() {
 }
 /** The end of today's picks: what was saved, as the same tickets Profile uses for saved events. */
 function dailyDone(saved) {
+  saved = saved.filter(isSaved);
   const box = el('div', {class: 'daily-done'},
     el('h3', {text: saved.length ? 'You saved ' + saved.length + (saved.length === 1 ? ' event' : ' events') : 'Nothing saved today'}),
     el('p', {class: 'daily-sub', text: saved.length ? 'Tap a ticket to choose a time and add it to your calendar.' : 'Ask in the chat for something more specific.'}));
@@ -3365,21 +3482,22 @@ function pickTicket(info) {
       action = el('button', {type: 'button', class: 'saved-ok', text: '✓ On your calendar'});
       action.onclick = event => { event.stopPropagation(); $('dailyDialog').close(); openCalendar(isoNY(entry.starts_at)); };
     } else if (Number.isInteger(occ.event_id)) {
-      // The calendar only changes through the usual preview and Confirm, shown in the chat.
       action = el('button', {type: 'button', class: 'btn sm saved-add', text: 'Add to calendar'});
-      action.onclick = async event => {
+      action.onclick = event => {
         event.stopPropagation();
-        $('dailyDialog').close(); showView('chat'); showPane('chat');
-        if (!current()) await newChat();
-        // After a server restart the server no longer holds this pick: look the event up again instead.
-        await proposeAdd(current(), occ.event_id, toast, () => goToEvent(info.card.title, groupKey(info.card)));
+        openEventCalendar(info.card.title, {event_ids: [occ.event_id]});
       };
     } else action = el('span', {class: 'tk-none', text: 'No exact time listed'});
-    const extra = [];
-    if (isNum(occ.travel_minutes) && occ.travel_minutes > 0) extra.push('about ' + Math.round(occ.travel_minutes) + ' min away');
-    const wx = weatherSummary(occ.weather);
-    if (wx && wx.known) extra.push(wx.text);
-    times.append(el('div', {class: 'tk-time'}, el('span', {}, whenText(occ), extra.length ? el('small', {class: 'tk-meta', text: extra.join(', ')}) : ''), action));
+    const details = el('small', {class: 'tk-meta'});
+    const paintDetails = () => {
+      const extra = [eventTravelNote(occ), eventForecastNote(occ)].filter(Boolean);
+      details.textContent = extra.join(', ');
+      details.hidden = !extra.length;
+    };
+    paintDetails();
+    const line = el('div', {class: 'tk-time'}, el('span', {}, whenText(occ), details), action);
+    times.append(line);
+    watchEventDetails(line, occ, info.card, paintDetails);
   }
   const ticket = el('div', {class: 'saveditem tk', 'data-tone': info.tone, role: 'button', tabindex: '0', 'aria-expanded': 'false'},
     el('div', {class: 'dateblk', 'aria-hidden': 'true'},
@@ -3416,7 +3534,6 @@ function exploreOpened() {
 }
 $('openDaily').onclick = openDaily;
 $('openDaily2').onclick = openDaily;
-paintDailyEntry();
 $('dailyClose').onclick = () => $('dailyDialog').close();
 $('dailyDialog').addEventListener('click', event => { if (event.target === $('dailyDialog')) $('dailyDialog').close(); });
 
@@ -3451,6 +3568,8 @@ function showcase(chat, infos, opts = {}) {
         el('span', {text: placeOf(first, info.card)}),
         info.card.organizer ? el('span', {text: 'Hosted by ' + info.card.organizer}) : ''),
       siteLinks(info.card) || '',
+      opts.onPick && depth === 0 ? el('button', {type: 'button', class: 'btn sm saved-add',
+        text: 'Add to calendar', onclick: () => opts.onPick(info)}) : '',
       el('div', {class: 'dc-stamp in', text: inWord}), el('div', {class: 'dc-stamp skip', text: 'Skip'}), saveButton(info));
     return card;
   };
@@ -3497,9 +3616,13 @@ function showcase(chat, infos, opts = {}) {
 
   const decide = (dir) => {
     if (busy || index >= infos.length) return;
+    const info = infos[index];
+    if (dir > 0 && opts.inLabel === 'Save' && infoOnCalendar(info)) {
+      toast('This event is already on your calendar.');
+      return;
+    }
     busy = true;
     const top = stage.lastElementChild;
-    const info = infos[index];
     top.style.transition = 'transform .35s cubic-bezier(.2,.7,.3,1), opacity .35s';
     top.style.transform = 'translateX(' + (dir > 0 ? 140 : -140) + '%) rotate(' + (dir > 0 ? 18 : -18) + 'deg)';
     top.style.opacity = '0';
@@ -3519,13 +3642,14 @@ function showcase(chat, infos, opts = {}) {
     setTimeout(() => {
       index += 1; busy = false; render();
     }, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 320);
+    return true;
   };
 
   function attachDrag(card) {
     if (!card) return;
     let startX = 0, startY = 0, dx = 0, dragging = false;
     card.addEventListener('pointerdown', e => {
-      if (busy) return;
+      if (busy || e.target.closest('button, a')) return;
       dragging = true; startX = e.clientX; startY = e.clientY; dx = 0;
       card.setPointerCapture(e.pointerId); card.style.transition = 'none';
     });
@@ -3540,7 +3664,7 @@ function showcase(chat, infos, opts = {}) {
     const end = () => {
       if (!dragging) return;
       dragging = false;
-      if (Math.abs(dx) > 110) return decide(dx > 0 ? 1 : -1);
+      if (Math.abs(dx) > 110 && decide(dx > 0 ? 1 : -1)) return;
       card.style.transition = 'transform .3s cubic-bezier(.2,.8,.3,1.3)';
       card.style.transform = ''; card.style.setProperty('--in', 0); card.style.setProperty('--skip', 0);
     };
@@ -3574,8 +3698,7 @@ function shownCard(title, key) {
   const want = normTitle(title);
   return [...chat.panel.querySelectorAll('.ecard')].find(c => key ? c.dataset.key === key : (c.dataset.key || '').split('|')[0] === want) || null;
 }
-/** Take the person to an event: open its card if it is in the current results, otherwise search for it.
-    (The backend only lets the newest results be added to the calendar, so old cards are never revived.) */
+/** Open the matching result when the user explicitly chooses Show in Explore. */
 function goToEvent(title, key) {
   if ($('calDialog').open) $('calDialog').close();
   const card = shownCard(title, key);
@@ -3621,7 +3744,7 @@ function panelIdle(chat) {
     el('div', {class: 'idle-row'}, ...sample.map(info => {
       const art = eventArt(info.card, info.scene, info.tone);
       art.classList.add('idle-art-sm');
-      return el('button', {type: 'button', class: 'idle-pick', 'data-tone': info.tone, onclick: () => goToEvent(info.card.title, groupKey(info.card))},
+      return el('button', {type: 'button', class: 'idle-pick', 'data-tone': info.tone, onclick: () => openPickCalendar(info)},
         art, el('span', {class: 'ip-body'}, el('span', {class: 'ip-title', text: info.card.title || 'Community event'}),
           el('span', {class: 'ip-when', text: shortWhen(info.rows[0] || info.card)})));
     }))));
@@ -3647,6 +3770,13 @@ function panelLoading(chat) {
     el('div', {class: 'sk big'}), el('div', {class: 'sk-row'}, el('div', {class: 'sk'}), el('div', {class: 'sk'})));
 }
 function renderPanel(chat, res, recommended, showAll) {
+  if (res.display_details_token) {
+    for (const card of res.events || []) {
+      const config = {token: res.display_details_token, kinds: res.display_details_kinds || []};
+      detailTokens.set(card, config);
+      for (const row of card.occurrences || []) detailTokens.set(row, config);
+    }
+  }
   if (recommended) {
     chat.recInfos = withoutGoogleClashes(cardInfos(res.events)); chat.recRes = res;
     curateDaily(res.events, dailyRefresh); dailyRefresh = false; paintDailyEntry(); renderHomePicks(); if (exploreWaiting) exploreOpened();
@@ -3836,9 +3966,9 @@ async function send(text, chat, opts) {
   if (!chat && !current()) await newChat();
   chat = chat || current();
   if (!chat) return;
-  if (chat.waiting === text) { if (view !== 'chat' && !opts.stay) showView('chat'); return null; }
-  if (view !== 'chat' && !opts.stay) showView('chat');
-  if (!opts.stay) showPane('chat');
+  if (chat.waiting === text) { if (view !== 'chat') showView('chat'); return; }
+  if (view !== 'chat') showView('chat');
+  showPane('chat');
   closeRelaxation(chat);
   const label = opts.label || text;
   rememberTitle(chat, label);
@@ -3852,42 +3982,53 @@ async function send(text, chat, opts) {
   }
   chat.busy = true; updateComposer();
   chat.dayFilter = opts.day || null;
-  let reply = null;
   try {
     const res = await post('/api/chat', chat.id, {message: text});
     pending.remove();
     const openPreview = chat.preview;
     renderResponse(chat, res);
-    reply = res;
     if (openPreview && chat.preview === openPreview && !(res.proposal && res.proposal.preview_id)) stillPending(chat, openPreview);
   } catch (error) {
     pending.remove();
     chat.dayFilter = null;
     if (!error.sessionLost) {
-      notice(chat, 'Sorry, that didn’t go through (' + error.message + '). Your message is back in the box ' +
-        'whenever you want to try again.', true);
+      const restore = !chat.draft;
+      if (restore) setDraft(chat, text);
+      notice(chat, 'Sorry, that didn’t go through (' + error.message + ').' +
+        (restore ? ' Your message is back in the box whenever you want to try again.' : ''), true);
     }
-    if (!$('input').value && !opts.stay) { $('input').value = text; autosize(); }
   } finally {
     chat.busy = false; updateComposer();
   }
-  return reply;
 }
 function autosize() {
   const input = $('input');
   input.style.height = 'auto';
   input.style.height = Math.min(input.scrollHeight, 160) + 'px';
 }
+function showDraft() {
+  $('input').value = current()?.draft || '';
+  autosize();
+}
+function setDraft(chat, text) {
+  if (!chat) return;
+  chat.draft = text;
+  if (chat === current()) showDraft();
+}
 function submitInput() {
   const chat = current();
   if (!chat || chat.busy) return;
   const text = $('input').value.trim();
   if (!text) return;
-  $('input').value = ''; autosize();
+  setDraft(chat, '');
   send(text, chat);
 }
 $('send').onclick = submitInput;
-$('input').addEventListener('input', autosize);
+$('input').addEventListener('input', event => {
+  const chat = current();
+  if (chat) chat.draft = event.target.value;
+  autosize();
+});
 $('input').addEventListener('keydown', event => {
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); submitInput(); }
 });
@@ -3924,29 +4065,185 @@ function markAdded(button) {
   button.title = added ? 'Already saved for this time. Opens your calendar.' : '';
 }
 function refreshAddButtons() { for (const button of document.querySelectorAll('button.add')) if (button._match) markAdded(button); }
-/** Removing from the calendar goes through the same preview and Confirm as every other calendar change. */
-async function proposeRemove(entry) {
-  $('calDialog').close();
-  if (!current()) await newChat();
-  const chat = current();
-  if (!chat) return;
-  showView('chat'); showPane('chat');
-  try {
-    const res = await post('/api/calendar/propose_remove', chat.id, {entry_id: entry.entry_id});
-    renderResponse(chat, res);
-  } catch (error) {
-    if (!error.sessionLost) toast('Could not prepare the removal: ' + error.message);
-  }
+function openPickCalendar(info) {
+  return openEventCalendar(info.card.title, {event_ids: info.rows.map(row => row.event_id)});
 }
-async function proposeAdd(chat, eventId, say, fallback) {
+
+const eventDialog = $('eventDialog');
+let eventCalendar = null;
+$('eventClose').onclick = () => eventDialog.close();
+eventDialog.addEventListener('cancel', event => {
+  if (eventCalendar?.saving) event.preventDefault();
+});
+eventDialog.addEventListener('close', () => {
+  if (eventDialog.open) return;
+  const previewId = eventCalendar?.previewId;
+  eventCalendar = null;
+  if (previewId) post('/api/calendar/cancel', null, {scope: 'event', preview_id: previewId}).catch(() => {});
+});
+
+async function reviewInDialog(state, proposal, content, controls, status, reviewButton) {
+  const active = () => eventDialog.open && eventCalendar === state;
+  state.previewId = proposal.preview_id;
+  controls.hidden = true;
+  const target = el('div');
+  content.append(target);
+  await showPreview(null, target, proposal, {
+    state, active,
+    onFinish: (saved, message) => {
+      state.previewId = null;
+      if (!saved && active()) {
+        if (state.closeOnCancel && !message) {
+          eventDialog.close();
+          return;
+        }
+        target.remove();
+        controls.hidden = false;
+        status.textContent = message || '';
+        reviewButton.focus();
+      }
+    },
+  });
+}
+
+function openCalendarChange(operation, entry) {
+  const editing = operation === 'edit' || operation === 'add';
+  const state = {closeOnCancel: !editing};
+  eventCalendar = state;
+  $('eventDialogTitle').textContent = {
+    add: 'Add busy time', edit: 'Edit calendar entry', remove: 'Remove calendar entry', undo: 'Undo last change',
+  }[operation];
+  const controls = el('form');
+  const content = el('div', {}, controls);
+  const status = el('p', {role: 'status'});
+  const review = el('button', {type: 'submit', class: 'btn solid', text: 'Review change'});
+  const inputs = {};
+  function field(name, label, type, value, required) {
+    const input = el('input', {type, value, required, step: type === 'datetime-local' ? 'any' : null,
+      style: 'display:block;width:100%;margin:4px 0 14px;padding:8px;font:inherit'});
+    inputs[name] = input;
+    controls.append(el('label', {}, label, input));
+  }
+  const local = iso => iso ? isoNY(iso) + 'T' + nyClock(iso) : '';
+  if (editing) {
+    field('title', 'Title', 'text', entry?.title || 'Busy', true);
+    field('location', 'Location (optional)', 'text', entry?.location || '', false);
+    field('starts_at', 'Starts (New York time)', 'datetime-local', local(entry?.starts_at), true);
+    field('ends_at', 'Ends (New York time)', 'datetime-local', local(entry?.ends_at), true);
+  }
+  controls.append(review, status);
+  $('eventCalendarBody').replaceChildren(content);
+  eventDialog.showModal();
+  controls.onsubmit = async event => {
+    event.preventDefault();
+    if (review.disabled) return;
+    const body = {operation, entry_id: entry?.entry_id};
+    for (const [name, input] of Object.entries(inputs)) body[name] = input.value;
+    review.disabled = true;
+    status.textContent = 'Preparing preview…';
+    try {
+      const response = await post('/api/calendar/propose_form', null, body);
+      if (!eventDialog.open || eventCalendar !== state) {
+        if (response.proposal) await post('/api/calendar/cancel', null,
+          {scope: 'event', preview_id: response.proposal.preview_id});
+        return;
+      }
+      if (!response.proposal) {
+        status.textContent = response.message;
+        return;
+      }
+      await reviewInDialog(state, response.proposal, content, controls, status, review);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      review.disabled = false;
+    }
+  };
+  if (editing) inputs.title.focus();
+  else controls.requestSubmit();
+}
+
+async function openEventCalendar(title, selection) {
+  const state = {};
+  eventCalendar = state;
+  const body = $('eventCalendarBody');
+  $('eventDialogTitle').textContent = title || 'Add to calendar';
+  const content = el('div', {}, el('p', {role: 'status', text: 'Loading times…'}));
+  body.replaceChildren(content);
+  if (!eventDialog.open) eventDialog.showModal();
+  const active = () => eventDialog.open && eventCalendar === state;
   try {
-    const res = await post('/api/calendar/propose_add', chat.id, {event_id: eventId});
-    closeRelaxation(chat);
-    renderResponse(chat, res);
+    const result = await post('/api/calendar/event_options', null, selection);
+    if (!active()) return;
+    if (!result.options.length) {
+      content.replaceChildren(el('p', {text: 'No upcoming published times are available for this event.'}));
+      return;
+    }
+    const label = el('label', {for: 'eventSlot', text: 'Choose a time'});
+    const slots = el('select', {id: 'eventSlot'});
+    result.options.forEach((occ, i) => {
+      const added = calendarEntryFor(occ, occ);
+      slots.append(el('option', {value: String(i), text: whenText(occ) +
+        (occ.display_location ? ' · ' + occ.display_location : '') +
+        (added ? ' · On your calendar' : '')}));
+    });
+    const continueBtn = el('button', {type: 'button', class: 'btn solid', text: 'Review calendar entry'});
+    const status = el('p', {role: 'status'});
+    const endLabel = el('label', {hidden: true});
+    const endInput = el('input', {type: 'datetime-local'});
+    endLabel.append('End date and time (event local time) ', endInput);
+    const syncSelection = () => {
+      const occ = result.options[Number(slots.value)];
+      const added = calendarEntryFor(occ, occ);
+      endLabel.hidden = true;
+      endInput.value = '';
+      continueBtn.disabled = Boolean(added);
+      status.textContent = added ? 'This time is already on your calendar.' : '';
+    };
+    const controls = el('div', {}, label, slots, endLabel, el('div', {class: 'actions'}, continueBtn), status);
+    const available = result.options.findIndex(occ => !calendarEntryFor(occ, occ));
+    if (available >= 0) slots.selectedIndex = available;
+    slots.onchange = syncSelection;
+    syncSelection();
+    content.replaceChildren(controls);
+    continueBtn.onclick = async () => {
+      const occ = result.options[Number(slots.value)];
+      if (!endLabel.hidden && !endInput.value) {
+        status.textContent = 'Enter an end date and time.';
+        endInput.focus();
+        return;
+      }
+      continueBtn.disabled = slots.disabled = endInput.disabled = true;
+      status.textContent = 'Preparing preview…';
+      try {
+        const response = await post('/api/calendar/propose_add', null, {
+          scope: 'event', event_id: occ.event_id, start_date: occ.start_date, start_time: occ.start_time,
+          custom_end: endInput.value || null,
+        });
+        const previewId = response.proposal?.preview_id;
+        if (!active()) {
+          if (previewId) await post('/api/calendar/cancel', null, {scope: 'event', preview_id: previewId});
+          return;
+        }
+        if (!previewId) {
+          status.textContent = response.needs_end_time && !endInput.value
+            ? 'This event needs an end time.' : response.message;
+          endLabel.hidden = !response.needs_end_time;
+          return;
+        }
+        await reviewInDialog(state, response.proposal, content, controls, status, continueBtn);
+      } catch (error) {
+        if (active()) status.textContent = error.message;
+      } finally {
+        continueBtn.disabled = slots.disabled = endInput.disabled = false;
+        if (active() && !endLabel.hidden && !controls.hidden) endInput.focus();
+      }
+    };
   } catch (error) {
-    if (error.sessionLost) { if (fallback) fallback(); return; }
-    if (fallback && error.status === 400) { fallback(); return; }
-    say('Could not prepare a calendar preview: ' + error.message);
+    if (active()) {
+      content.replaceChildren(el('p', {role: 'alert', text: error.message}),
+        el('button', {class: 'btn', text: 'Try again', onclick: () => openEventCalendar(title, selection)}));
+    }
   }
 }
 function mutationPart(title, obj, showHead) {
@@ -3978,19 +4275,27 @@ function retirePreview(chat, text) {
   old.root.classList.add('done');
   if (text) old.status.replaceChildren(el('div', {class: 'flag plain', text}));
 }
-async function showPreview(chat, turn, proposal) {
-  retirePreview(chat, 'Replaced by a newer preview. This one can no longer be confirmed.');
+async function showPreview(chat, turn, proposal, popup) {
+  if (chat) retirePreview(chat, 'Replaced by a newer preview. This one can no longer be confirmed.');
   const previewId = proposal.preview_id;
+  const scope = popup ? {scope: 'event'} : {};
+  const chatId = chat?.id;
   const root = el('div', {class: 'box preview'}, el('p', {class: 'sub', text: 'Getting that ready…'}));
   turn.append(root);
   let p;
-  try { p = await getq('/api/calendar/preview', chat.id, {preview_id: previewId}); }
+  try { p = await getq('/api/calendar/preview', chatId, {preview_id: previewId, ...scope}); }
   catch (error) {
+    if (popup && popup.active()) {
+      await post('/api/calendar/cancel', null, {preview_id: previewId, ...scope}).catch(() => {});
+      if (popup.active()) popup.onFinish(false, 'Could not load the preview: ' + error.message);
+      return;
+    }
     root.classList.add('done');
     root.replaceChildren(el('div', {class: 'flag err', style: 'margin:0',
       text: 'The preview could not be loaded (' + error.message + '). Nothing was changed. Ask again for a fresh preview.'}));
     return;
   }
+  if (popup && !popup.active()) return;
   const heading = {add: 'Add this to your calendar?', edit: 'Change this calendar entry?',
                    remove: 'Remove this from your calendar?'}[p.action] || 'Calendar change';
   root.replaceChildren(el('h3', {text: heading}),
@@ -4010,9 +4315,9 @@ async function showPreview(chat, turn, proposal) {
   const cancelBtn = el('button', {class: 'btn', text: 'Cancel'});
   const buttons = [confirmBtn, cancelBtn];
   const record = {root, status, buttons, previewId};
-  chat.preview = record;
+  if (chat) chat.preview = record;
   const finish = (cls, text) => {
-    if (chat.preview === record) chat.preview = null;
+    if (chat?.preview === record) chat.preview = null;
     buttons.forEach(button => { button.disabled = true; });
     root.classList.add('done');
     status.replaceChildren(el('div', {class: 'flag ' + cls, text}));
@@ -4020,12 +4325,14 @@ async function showPreview(chat, turn, proposal) {
   };
   confirmBtn.onclick = async () => {
     buttons.forEach(button => { button.disabled = true; });
+    if (popup) popup.state.saving = $('eventClose').disabled = true;
     status.replaceChildren(el('p', {class: 'sub', style: 'margin-top:12px', text: 'Saving…'}));
     try {
-      const res = await post('/api/calendar/confirm', chat.id, {preview_id: previewId});
+      const res = await post('/api/calendar/confirm', chatId, {preview_id: previewId, ...scope});
       const done = {added: 'Added to your calendar.', edited: 'Calendar entry updated.',
                     updated: 'Calendar entry updated.', removed: 'Removed from your calendar.'}[res.status];
       finish('ok', done || 'Calendar change saved.');
+      popup?.onFinish(true);
       if (res.status === 'added') { celebrate(status); gcalAfterAdd(p.after, status); }
       else if (res.status === 'removed') gcalAfterChange('remove', p.before, null, status);
       else if (res.status === 'edited' || res.status === 'updated') gcalAfterChange('edit', p.before, p.after, status);
@@ -4039,26 +4346,33 @@ async function showPreview(chat, turn, proposal) {
         buttons.forEach(button => { button.disabled = false; });
         loadCalendar();
       } else {
-        finish('err', 'Not saved: ' + error.message + '. Ask again for a fresh preview.');
+        const message = 'Not saved: ' + error.message;
+        finish('err', message);
+        popup?.onFinish(false, message);
       }
+    } finally {
+      if (popup) popup.state.saving = $('eventClose').disabled = false;
     }
   };
   cancelBtn.onclick = async () => {
     buttons.forEach(button => { button.disabled = true; });
     try {
-      await post('/api/calendar/cancel', chat.id, {preview_id: previewId});
+      await post('/api/calendar/cancel', chatId, {preview_id: previewId, ...scope});
       finish('plain', 'Cancelled. Your calendar is unchanged.');
+      popup?.onFinish(false);
     } catch (error) {
       if (error.status === 0) {
         status.replaceChildren(el('div', {class: 'flag err', text: 'Could not reach the server to cancel. Nothing has been saved.'}));
         buttons.forEach(button => { button.disabled = false; });
       } else {
         finish('plain', 'This preview is no longer pending (' + error.message + '). Your calendar is unchanged.');
+        popup?.onFinish(false);
       }
     }
   };
   root.append(el('div', {class: 'actions'}, confirmBtn, cancelBtn), status);
-  if (chat.id === currentId) scrollToEnd(turn);
+  if (popup) confirmBtn.focus();
+  else if (chatId === currentId) scrollToEnd(turn);
 }
 
 /* ================= calendar view ================= */
@@ -4089,12 +4403,17 @@ function entriesOn(key) {
 }
 function entryTone(e) { return e.google ? 'google' : e.event_id ? toneFor({title: e.title}) : 'manual'; }
 function renderCalendar() {
+  removeCalendarBookmarks();
+  for (const button of document.querySelectorAll('.savebtn')) {
+    const saved = isSaved(button._info);
+    if (button.disabled !== infoOnCalendar(button._info) || button.getAttribute('aria-pressed') !== String(saved)) {
+      paintSave(button, saved);
+    }
+  }
+  paintDailyEntry();
   refreshAddButtons();
   renderWeek();
   renderSaved();
-  const count = calendarEntries.filter(e => new Date(e.ends_at).getTime() >= Date.now()).length;
-  $('calCount').hidden = !count;
-  $('calCount').textContent = String(count);
   $('calLede').replaceChildren();
   if ($('calDialog').open) renderCalDialog();
 }
@@ -4110,7 +4429,7 @@ async function loadCalendar() {
       el('button', {class: 'textbtn', text: 'Try again', onclick: loadCalendar}));
   }
 }
-$('calUndo').onclick = () => { $('calDialog').close(); send('undo'); };
+$('calUndo').onclick = () => openCalendarChange('undo');
 $('openCal2').onclick = () => openCalendar();
 $('calClose').onclick = () => $('calDialog').close();
 $('calDialog').addEventListener('click', event => { if (event.target === $('calDialog')) $('calDialog').close(); });
@@ -4213,12 +4532,10 @@ function renderDayView() {
       const twin = calendarEntries.find(o => o !== e && o.entry_id < e.entry_id && normTitle(o.title) === normTitle(e.title) &&
         o.starts_at === e.starts_at && o.ends_at === e.ends_at);
       if (twin) card.append(el('div', {class: 'plan-dup', text: 'This is a second copy of the same event.'}));
-      if (!twin && new Date(e.ends_at).getTime() > Date.now()) acts.append(el('button', {class: 'textbtn', text: 'Change time', onclick: () => {
-        $('calDialog').close(); showView('chat'); showPane('chat');
-        $('input').value = 'Move “' + (e.title || 'my event') + '” on ' + longDay(isoNY(e.starts_at)) + ' to ';
-        autosize(); $('input').focus();
-      }}));
-      acts.append(el('button', {class: 'textbtn', text: twin ? 'Remove the extra copy' : 'Remove', onclick: () => proposeRemove(e)}));
+      if (!twin && new Date(e.ends_at).getTime() > Date.now()) {
+        acts.append(el('button', {class: 'textbtn', text: 'Edit', onclick: () => openCalendarChange('edit', e)}));
+      }
+      acts.append(el('button', {class: 'textbtn', text: twin ? 'Remove the extra copy' : 'Remove', onclick: () => openCalendarChange('remove', e)}));
     }
     if (acts.childNodes.length) card.append(acts);
     return sketchFrame(card, 12, 1.4);
@@ -4232,7 +4549,8 @@ function eventsOnDay(key) {
   const out = new Map();
   for (const b of bookmarks) {
     const d = b.dates.find(x => x.start_date === key);
-    if (d) out.set(b.key, {key: b.key, title: b.title, tone: b.tone, scene: b.scene, place: b.place, date: d, saved: true});
+    if (d) out.set(b.key, {key: b.key, title: b.title, tone: b.tone, scene: b.scene,
+      place: b.place, date: d, saved: true});
   }
   for (const chat of chats.values()) {
     for (const info of [].concat(chat.recInfos || [], chat.lastInfos || [])) {
@@ -4247,7 +4565,9 @@ function eventsOnDay(key) {
 function dayIdea(k) {
   const art = eventArt({image: k.image}, k.scene || k.tone, k.tone);
   art.classList.add('saved-art');
-  return sketchFrame(el('button', {class: 'idea', 'data-tone': k.tone, onclick: () => goToEvent(k.title, k.key)}, art,
+  return sketchFrame(el('button', {class: 'idea', 'data-tone': k.tone, onclick: () => openEventCalendar(k.title, {
+      event_ids: [k.date.event_id], key: k.key, dates: [k.date],
+    })}, art,
     el('span', {class: 'idea-main'}, el('span', {class: 'idea-title', text: k.title}),
       el('span', {class: 'idea-sub', text: (k.date.start_time ? timeLabel(k.date) + ', ' : '') + k.place})),
     k.saved ? el('span', {class: 'idea-tag', text: 'Saved'}) : ''), 10, 1.3);
@@ -4392,7 +4712,7 @@ function pickNodes(compact) {
     const first = info.rows[0] || info.card;
     const art = eventArt(info.card, info.scene, info.tone);
     art.classList.add('mini-art');
-    const item = el('button', {class: 'minipick' + (compact ? ' row' : ''), 'data-tone': info.tone, onclick: () => goToEvent(info.card.title, groupKey(info.card))},
+    const item = el('button', {class: 'minipick' + (compact ? ' row' : ''), 'data-tone': info.tone, onclick: () => openPickCalendar(info)},
       art, el('span', {class: 'mp-body'},
         el('span', {class: 'mp-title', text: info.card.title || 'Community event'}),
         el('span', {class: 'mp-when', text: shortWhen(first)})));
@@ -4413,12 +4733,7 @@ if ($('homeSearchForm')) $('homeSearchForm').onsubmit = event => {
   $('homeSearch').value = '';
   send(q);
 };
-$('calAsk').onclick = () => {
-  $('calDialog').close();
-  showView('chat');
-  $('input').value = 'Block off my calendar on ';
-  autosize(); $('input').focus();
-};
+$('calAsk').onclick = () => openCalendarChange('add');
 
 /* ================= profile ================= */
 // Interests are free text for the backend; these are quick picks. Each keeps one colour family everywhere.
@@ -4445,6 +4760,9 @@ function draftFrom(p) {
   p = p || {};
   return {interests: Array.isArray(p.interests) ? p.interests.filter(Boolean).map(String) : [], borough: p.borough || '',
     only: p.borough_enforcement === 'only', origin: p.origin || '', transport: p.transport_mode || '',
+    whenOnly: !!p.availability && p.availability_enforcement !== 'prefer',
+    attendOnly: !!p.attendance_mode && p.attendance_enforcement !== 'prefer',
+    tripOnly: isNum(p.max_travel_minutes) && p.travel_time_enforcement !== 'prefer',
     travel: isNum(p.max_travel_minutes) ? p.max_travel_minutes : null, avoid: p.avoid_calendar_conflicts === true,
     when: WHEN.some(w => w[0] && w[0] === p.availability) ? p.availability : '',
     attend: ATTEND.some(a => a[0] && a[0] === p.attendance_mode) ? p.attendance_mode : ''};
@@ -4531,7 +4849,9 @@ function renderProfile() {
         'aria-checked': String(draft[key] === value), style: '--mh: ' + hue}, icon(ic), el('span', {text: label}));
       btn.onclick = () => {
         draft[key] = value;
+        if (!value) draft[key + 'Only'] = false;
         for (const m of $(box).children) { const on = m === btn; m.classList.toggle('on', on); m.setAttribute('aria-checked', String(on)); }
+        syncTimingLimits();
         boing(btn); changed();
       };
       return btn;
@@ -4549,7 +4869,19 @@ function syncOnly() {
   $('pOnly').disabled = !draft.borough;
   $('pOnlyWrap').classList.toggle('off', !draft.borough);
 }
+function syncTimingLimits() {
+  for (const [id, enabled, checked] of [
+    ['pWhenOnly', !!draft.when, draft.whenOnly],
+    ['pAttendOnly', !!draft.attend, draft.attendOnly],
+    ['pTripOnly', draft.travel != null && !!draft.origin.trim(), draft.tripOnly]
+  ]) {
+    $(id).checked = enabled && checked;
+    $(id).disabled = !enabled;
+    $(id + 'Wrap').classList.toggle('off', !enabled);
+  }
+}
 function tripLabel() {
+  syncTimingLimits();
   const v = Number($('pTrip').value);
   const noStart = !(draft && draft.origin.trim());
   $('pTrip').disabled = noStart;
@@ -4568,10 +4900,14 @@ $('pTrip').addEventListener('input', () => {
   ensureDraft();
   const v = Number($('pTrip').value);
   draft.travel = v >= TRIP_MAX ? null : v;
+  if (draft.travel == null) draft.tripOnly = false;
   tripLabel(); updateSaveBar();
 });
 $('p_origin').addEventListener('input', () => { ensureDraft().origin = $('p_origin').value; tripLabel(); updateSaveBar(); });
 $('pOnly').addEventListener('change', () => { ensureDraft().only = $('pOnly').checked; updateSaveBar(); });
+$('pWhenOnly').addEventListener('change', () => { ensureDraft().whenOnly = $('pWhenOnly').checked; updateSaveBar(); });
+$('pTripOnly').addEventListener('change', () => { ensureDraft().tripOnly = $('pTripOnly').checked; updateSaveBar(); });
+$('pAttendOnly').addEventListener('change', () => { ensureDraft().attendOnly = $('pAttendOnly').checked; updateSaveBar(); });
 $('p_avoid').addEventListener('change', () => { ensureDraft().avoid = $('p_avoid').checked; updateSaveBar(); });
 function addTopic() {
   ensureDraft();
@@ -4630,10 +4966,19 @@ function prefBody(d) {
   if (d.origin.trim()) updates.origin = d.origin.trim(); else clears.push('origin');
   if (d.transport) updates.transport_mode = d.transport; else clears.push('transport_mode');
   // Kept even without a starting point (it may have been set in the chat); searches only apply it once there is one.
-  if (d.travel != null) updates.max_travel_minutes = d.travel; else clears.push('max_travel_minutes');
+  if (d.travel != null) {
+    updates.max_travel_minutes = d.travel;
+    updates.travel_time_enforcement = d.tripOnly ? 'only' : 'prefer';
+  } else clears.push('max_travel_minutes', 'travel_time_enforcement');
   if (d.avoid) updates.avoid_calendar_conflicts = true; else clears.push('avoid_calendar_conflicts');
-  if (d.when) updates.availability = d.when; else clears.push('availability');
-  if (d.attend) updates.attendance_mode = d.attend; else clears.push('attendance_mode');
+  if (d.when) {
+    updates.availability = d.when;
+    updates.availability_enforcement = d.whenOnly ? 'only' : 'prefer';
+  } else clears.push('availability', 'availability_enforcement');
+  if (d.attend) {
+    updates.attendance_mode = d.attend;
+    updates.attendance_enforcement = d.attendOnly ? 'only' : 'prefer';
+  } else clears.push('attendance_mode', 'attendance_enforcement');
   return {updates, clears};
 }
 /** Save, then refresh the suggestions so the person sees what changed. */
@@ -4823,18 +5168,40 @@ function scrapeNote(text, bad) {
   const note = $('srcNote');
   note.hidden = !text; note.textContent = text || ''; note.classList.toggle('bad', !!bad);
 }
+function setScrapeButtons(running, enrich) {
+  $('srcScrape').disabled = running;
+  $('srcEnrich').disabled = running;
+  $('srcScrape').textContent = running && !enrich ? 'Re-scraping…' : 'Re-scrape events';
+  $('srcEnrich').textContent = running && enrich ? 'Re-scraping with Gemini…' : 'Re-scrape with Gemini';
+}
 function paintScrape(state) {
-  const button = $('srcScrape');
-  const running = !!(state && state.running);
-  button.disabled = running;
-  button.textContent = running ? 'Re-scraping…' : 'Re-scrape events';
-  if (running) { scrapeNote('Fetching listings from every source. This usually takes a minute or two.'); return; }
+  const running = !!state?.running;
+  const enrich = !!state?.enrich;
+  setScrapeButtons(running, enrich);
+  if (running) {
+    scrapeNote(enrich ? 'Refreshing sources and enriching listings with Gemini.' :
+      'Fetching listings from every source. This usually takes a minute or two.');
+    return;
+  }
   const done = {ok: ['Re-scrape finished. Every source refreshed.', false],
     partial: ['Re-scrape finished, but some sources failed. Their errors are listed below.', true],
     busy: ['Another refresh was already running, so this one didn’t start.', true],
     timeout: ['Re-scrape stopped after 15 minutes without finishing.', true],
     failed: ['Re-scrape couldn’t run.', true]}[state && state.result];
-  scrapeNote(done ? done[0] : '', done && done[1]);
+  let message = done ? done[0] : '';
+  let bad = !!done?.[1];
+  if (enrich && (state.result === 'ok' || state.result === 'partial')) {
+    const stats = state.enrichment;
+    if (stats) {
+      message += ' Gemini processed ' + stats.listings + ' listing' + (stats.listings === 1 ? '' : 's') +
+        ' in ' + stats.requests + ' request' + (stats.requests === 1 ? '' : 's') + '.';
+      if (stats.stopped) { message += ' Gemini enrichment stopped early.'; bad = true; }
+    } else {
+      message += ' Gemini enrichment did not report a result.';
+      bad = true;
+    }
+  }
+  scrapeNote(message, bad);
 }
 function watchScrape() {
   clearTimeout(scrapePoll);
@@ -4850,17 +5217,21 @@ function watchScrape() {
 async function checkScrape() {
   try { const state = await getq('/api/refresh'); if (state.running) { paintScrape(state); watchScrape(); } } catch (_) {}
 }
-$('srcScrape').onclick = async () => {
-  $('srcScrape').disabled = true;
+async function requestScrape(enrich) {
+  setScrapeButtons(true, enrich);
   try {
-    const state = await post('/api/refresh');
-    paintScrape(state); watchScrape();
+    const state = await post('/api/refresh', null, {enrich});
+    paintScrape(state);
+    if (state.running) watchScrape();
+    else { loadFreshness(); loadHealth(); }
   } catch (error) {
-    if (error.status === 409) { paintScrape({running: true}); watchScrape(); return; }
-    $('srcScrape').disabled = false;
+    if (error.status === 409) { watchScrape(); return; }
+    setScrapeButtons(false, false);
     if (!error.sessionLost) scrapeNote('Couldn’t start the re-scrape: ' + error.message, true);
   }
-};
+}
+$('srcScrape').onclick = () => requestScrape(false);
+$('srcEnrich').onclick = () => requestScrape(true);
 $('replayIntro').onclick = () => { try { localStorage.removeItem('cea_intro'); } catch (_) {} showIntro(true); };
 $('copyTrace').onclick = async () => {
   try { await navigator.clipboard.writeText($('trace').textContent); toast('Trace copied.'); }
@@ -5288,66 +5659,6 @@ function closeIntro(celebrateIt) {
 }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('intro').hidden) finishIntro(false); });
 
-/* ================= ask helper: the chat, from any page ================= */
-const ASK_PAGES = {
-  home: {title: 'Ask anything', placeholder: 'Find events, block off time, undo a change…',
-    chips: ['Park cleanups in Brooklyn this weekend', 'Things to do this weekend', 'Block off Saturday from 2 to 4 pm', 'Undo my last calendar change']},
-  prefs: {title: 'Tune your profile', placeholder: 'Tell me what you’re into or where you’ll be…',
-    chips: ['Remember that I’m interested in gardening and housing', 'Remember I’m only free on weekends', 'Remember I prefer in-person events', 'Forget my saved borough']},
-  status: {title: 'Ask anything', placeholder: 'Ask about events or your calendar…',
-    chips: ['Workshops this month', 'Public meetings next week']},
-};
-function askPage() { return ASK_PAGES[view] || ASK_PAGES.home; }
-function syncAsk() {
-  if (!$('askFab').querySelector('svg')) $('askFab').querySelector('.askfab-icon').append(icon('chat'));
-  const onExplore = view === 'chat';
-  $('askFab').hidden = onExplore;
-  if (onExplore) closeAsk();
-  const page = askPage();
-  $('askTitle').textContent = page.title;
-  $('askInput').placeholder = page.placeholder;
-  $('askChips').replaceChildren(...page.chips.map(text => el('button', {class: 'chip', type: 'button', text, onclick: () => askSend(text)})));
-}
-function openAsk() {
-  syncAsk();
-  $('askDrawer').hidden = false;
-  requestAnimationFrame(() => $('askDrawer').classList.add('open'));
-  $('askFab').setAttribute('aria-expanded', 'true');
-  setTimeout(() => $('askInput').focus(), 60);
-}
-function closeAsk() {
-  if ($('askDrawer').hidden) return;
-  $('askDrawer').classList.remove('open');
-  $('askFab').setAttribute('aria-expanded', 'false');
-  setTimeout(() => { if (!$('askDrawer').classList.contains('open')) $('askDrawer').hidden = true; }, 260);
-}
-$('askFab').onclick = () => ($('askDrawer').hidden ? openAsk() : closeAsk());
-$('askClose').onclick = closeAsk;
-$('askForm').onsubmit = e => { e.preventDefault(); const t = $('askInput').value.trim(); if (t) { $('askInput').value = ''; askSend(t); } };
-async function askSend(text) {
-  const log = $('askLog');
-  log.append(el('div', {class: 'ask-msg me', text}));
-  const wait = el('div', {class: 'ask-msg bot pending', text: 'Looking around…'});
-  log.append(wait); log.scrollTop = log.scrollHeight;
-  $('askSend').disabled = true;
-  const res = await send(text, null, {stay: true});
-  wait.remove();
-  $('askSend').disabled = false;
-  const chat = current();
-  if (!res) { log.append(el('div', {class: 'ask-msg bot err', text: 'That didn’t go through. Try again in a moment.'})); return; }
-  const msg = el('div', {class: 'ask-msg bot', text: res.message || 'Done.'});
-  const acts = el('div', {class: 'ask-acts'});
-  const n = Array.isArray(res.events) ? cardInfos(res.events).length : 0;
-  if (Array.isArray(res.events) && (n || res.applied)) acts.append(el('button', {class: 'btn sm', text: n ? 'See ' + n + (n === 1 ? ' event' : ' events') : 'Open Explore',
-    onclick: () => { closeAsk(); showView('chat'); showPane('results'); }}));
-  if (res.proposal && res.proposal.preview_id) acts.append(el('button', {class: 'btn solid sm', text: 'Review and confirm',
-    onclick: () => { closeAsk(); showView('chat'); showPane('chat'); const box = chat && chat.preview && chat.preview.root; if (box) box.scrollIntoView({behavior: 'smooth', block: 'center'}); }}));
-  if (res.preferences && view !== 'prefs') acts.append(el('button', {class: 'btn sm', text: 'See your profile', onclick: () => { closeAsk(); showView('prefs'); }}));
-  if (acts.childNodes.length) msg.append(acts);
-  log.append(msg);
-  log.scrollTop = log.scrollHeight;
-}
-
 /* ================= motion: scroll reveal ================= */
 const REVEAL = '.ecard, .minipick, .saveditem, .hcard, .pcard, .sec-head, .week, .idea, .plan, .topic, .stat-card';
 const revealer = 'IntersectionObserver' in window ? new IntersectionObserver(entries => {
@@ -5367,16 +5678,23 @@ function watchReveal(root) {
   if (root.querySelectorAll) nodes.push(...root.querySelectorAll(REVEAL));
   for (const node of nodes) if (!node.dataset.rv) { node.dataset.rv = '1'; node.classList.add('rv'); revealer.observe(node); }
 }
-new MutationObserver(list => { for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) watchReveal(n); })
-  .observe(document.body, {childList: true, subtree: true});
+new MutationObserver(list => {
+  for (const m of list) {
+    for (const n of m.addedNodes) if (n.nodeType === 1) watchReveal(n);
+    for (const n of m.removedNodes) if (n.nodeType === 1 && !n.isConnected) {
+      if (n.hasAttribute('data-display-details')) detailObserver.unobserve(n);
+      for (const node of n.querySelectorAll('[data-display-details]')) detailObserver.unobserve(node);
+    }
+  }
+}).observe(document.body, {childList: true, subtree: true});
 
 /* ================= start ================= */
 async function start() {
+  paintDailyEntry();
   loadHealth(); loadStations();
   sketchFrame(document.querySelector('.composer .inner'), 8, 1.5);
   renderHomeStatic();
   renderSaved();
-  syncAsk();
   const firstVisit = !introDone();
   if (!firstVisit && !REDUCED() && !sessionStorage.getItem('cea_hello')) { sessionStorage.setItem('cea_hello', '1'); showIntro(false); }
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(noteNav); else noteNav();

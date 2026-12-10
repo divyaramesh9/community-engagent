@@ -10,6 +10,7 @@ the trusted UI confirmation path can commit them.
 """
 
 import concurrent.futures
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from difflib import SequenceMatcher
@@ -40,6 +41,7 @@ from event_retrieval import BROWSE_ALL_QUERY, NY
 from interpretation_contract import (InterpretationError, preference_defaults,
                                      validate_interpretation,
                                      validate_preference_updates)
+from rule_interpreter import MONTH_DAY, SLASH_DATE, explicit_filter_removal
 from response_formatting import (_diagnostic_notes, _filters_text,
                                  _readable_date, _redacted_interpretation_value,
                                  _relaxation_offer, _soft_borough_from_texts,
@@ -47,7 +49,7 @@ from response_formatting import (_diagnostic_notes, _filters_text,
 from style_policy import (NEVER_MIND_MESSAGE, START_OVER_MESSAGE,
                           clean_reply_text, is_tone_override_request,
                           is_appropriate_heading)
-from tools import get_travel_time, get_weather_forecast
+from tools import get_travel_time, get_weather_forecast, search_stage_reporter
 
 MAX_MODEL_CALLS = 2  # one interpretation plus a single corrective retry
 # NOTE: this counts only distinct interpretation *attempts* made by this
@@ -158,6 +160,51 @@ def _title_named_in(session, text):
 
 def _mentioned_weekdays(text):
     return {_DAY_NUMBERS[m.group(1).lower()] for m in _DAY_NAME.finditer(text or "")}
+
+
+_DATE_CUE = re.compile(
+    r"(?:today|tomorrow|tonight|yesterday|weeks?|months?|years?|"
+    r"holidays?|christmas|thanksgiving|halloween|easter|hanukkah|passover|"
+    r"january|february|march|april|may|june|july|august|september|"
+    r"october|november|december|spring|summer|fall|winter|autumn|"
+    r"\d{1,2}(?:st|nd|rd|th)|20\d{2})|"
+    r"(?:this|next|coming|following|upcoming)\s+(?:long\s+)?(?:weekend|wknd)",
+    re.IGNORECASE,
+)
+
+
+def _preserve_recurring_weekends(text, interp, preferences):
+    updates = interp["filter_updates"]
+    removals = interp["remove_filters"]
+    if interp["relaxation"]:
+        return
+    if (_mentioned_weekdays(text) or _DATE_CUE.search(text)
+            or MONTH_DAY.search(text) or SLASH_DATE.search(text)):
+        return
+
+    recurring = re.search(r"(?:any|every|all) weekend[s]?", text, re.IGNORECASE)
+    if recurring and not _NEGATION.search(text):
+        updates.pop("date_from", None)
+        updates.pop("date_to", None)
+        updates["weekdays"] = (5, 6)
+        removals.update(("date_from", "date_to"))
+        removals.discard("weekdays")
+        interp["heading"] = None
+        return
+
+    if (not preferences or preferences.get("availability") != "weekends"
+            or not (updates.get("date_from") and updates.get("date_to"))):
+        return
+    start = date.fromisoformat(updates["date_from"])
+    end = date.fromisoformat(updates["date_to"])
+    if start.weekday() == 5 and (end - start).days == 1:
+        # The model turned a saved recurring preference into a dated search.
+        updates.pop("date_from")
+        updates.pop("date_to")
+        if set(updates.get("weekdays", ())) == {5, 6}:
+            updates.pop("weekdays")
+        removals.difference_update(("date_from", "date_to", "weekdays"))
+        interp["heading"] = None
 
 
 def _asks_user_for_info(message):
@@ -384,6 +431,13 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             return pending
         if _plain_lower(text).strip(" .!") in {"never mind", "cancel", "stop"}:
             return self._reply(NEVER_MIND_MESSAGE, trace=trace)
+        removal = explicit_filter_removal(text)
+        if removal:
+            interp = validate_interpretation(removal)
+            if not self._effective_query(session, interp):
+                interp["action"] = "clarify"
+                interp["clarify"] = "What kind of event should I look for with those filters relaxed?"
+            return self._execute_interpretation(session, text, interp, trace)
         pending_search = self._answer_pending_search_clarification(session, text, trace)
         if pending_search is not None:
             return pending_search
@@ -548,12 +602,17 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
 
     def _context(self, session, text):
         now = self.now()
+        preferences = self._preferences()
+        _, active_filters, _, _ = self._effective(session, preferences)
+        snapshot = session.snapshot()
+        snapshot["active_filters"] = active_filters
+        snapshot["active_filter_sources"] = self._filter_sources(session, active_filters)
         return {
             "now_nyc": now.isoformat(timespec="seconds"),
             "today": now.date().isoformat(),
             "weekday": now.strftime("%A"),
-            "session": session.snapshot(),
-            "preferences": self._preferences(),
+            "session": snapshot,
+            "preferences": preferences,
             "history": session.history[-MAX_HISTORY:],
             "user": text,
         }
@@ -635,6 +694,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 remaining = tuple(sorted(set(BOROUGHS.values()) - set(exclusions)))
                 interp["filter_updates"]["boroughs"] = remaining
                 interp["remove_filters"].discard("boroughs")
+        if interp["action"] == "search":
+            _preserve_recurring_weekends(text, interp, preferences)
         correction_wording = bool(re.search(
             r"\b(?:instead|actually|not this|following one|next one)\b", _plain_lower(text)))
         if correction_wording and "weekdays" in interp["filter_updates"]:
@@ -799,8 +860,23 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         call = {"name": name, "status": "ok"}
         trace["tool_calls"].append(call)
         started = time_module.monotonic()
+        progress = ("prepare_search", started, {})
+
+        def report_stage(stage):
+            nonlocal progress
+            active, since, elapsed = progress
+            now = time_module.monotonic()
+            progress = (stage, now, {**elapsed, active: elapsed.get(active, 0) + now - since})
+
+        def run_search():
+            token = search_stage_reporter.set(report_stage)
+            try:
+                return callback()
+            finally:
+                search_stage_reporter.reset(token)
+
         executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-        future = executor.submit(callback)
+        future = executor.submit(copy_context().run, run_search if name == "search_events" else callback)
         try:
             result = future.result(timeout=self.tool_timeout)
         except concurrent.futures.TimeoutError as error:
@@ -819,24 +895,51 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             raise
         finally:
             call["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
+            if name == "search_events":
+                active, since, elapsed = progress
+                elapsed = dict(elapsed)
+                elapsed[active] = elapsed.get(active, 0) + time_module.monotonic() - since
+                call["last_stage"] = active
+                call["stage_ms"] = {stage: round(seconds * 1000, 1)
+                                    for stage, seconds in elapsed.items()}
             executor.shutdown(wait=False, cancel_futures=True)
         return result
 
-    def _effective(self, session):
-        prefs = self._preferences()
+    def _effective(self, session, prefs=None):
+        if prefs is None:
+            prefs = self._preferences()
         defaults, travel, interests = preference_defaults(prefs)
         filters = {key: value for key, value in defaults.items()
                    if key not in session.disabled_defaults}
-        # A specific day or weekday named in this conversation outranks the
-        # saved "when I'm free" window, so asking about Tuesday shows Tuesday.
-        named_day = session.filters.get("weekdays") or (
-            session.filters.get("date_from")
-            and session.filters.get("date_from") == session.filters.get("date_to"))
-        if named_day and prefs.get("availability"):
-            for name in AVAILABILITY_FILTERS.get(prefs["availability"], {}):
+        # A search's schedule replaces the saved schedule as a group, so a
+        # request for mornings cannot inherit an evening lower bound.
+        schedule_keys = {"weekdays", "date_from", "date_to", "start_time_from", "start_time_to"}
+        saved_schedule = AVAILABILITY_FILTERS.get(prefs.get("availability"), {})
+        explicit_schedule = bool(schedule_keys.intersection(session.filters))
+        if explicit_schedule:
+            for name in saved_schedule:
                 filters.pop(name, None)
+        if (session.citywide or session.filters.get("location")
+                or _soft_borough_from_texts(session.soft_preferences)):
+            filters.pop("boroughs", None)
         filters.update(session.filters)
         travel = {**travel, **session.travel}
+        ranking = {}
+        if (prefs.get("attendance_enforcement") == "prefer"
+                and prefs.get("attendance_mode") in {"in_person", "online"}
+                and "attendance_mode" not in (session.filters.keys() | session.disabled_defaults)):
+            ranking["preferred_attendance_mode"] = prefs["attendance_mode"]
+        if (saved_schedule and not explicit_schedule
+                and not session.disabled_defaults.intersection(saved_schedule)
+                and prefs.get("availability_enforcement") == "prefer"):
+            ranking["preferred_availability"] = prefs["availability"]
+        if (prefs.get("travel_time_enforcement") == "prefer"
+                and "max_travel_minutes" not in (session.filters.keys() | session.disabled_defaults)
+                and prefs.get("max_travel_minutes") is not None and travel.get("origin")):
+            travel["method"] = travel.get("method") or DEFAULT_TRAVEL_METHOD
+            ranking["preferred_travel_minutes"] = prefs["max_travel_minutes"]
+        if ranking:
+            travel["ranking"] = ranking
         # A saved travel limit (not one asked for in this conversation) must never
         # stall every search: without a starting point it cannot apply, and without
         # a saved way to travel it assumes public transit.
@@ -869,6 +972,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         )
         soft_applied = None
         if (soft_borough and not filters.get("boroughs") and not session.citywide
+                and "boroughs" not in session.disabled_defaults
                 and not query_mentions_borough and not query_requests_citywide):
             if query:
                 query = f"{query} in {soft_borough}"
@@ -959,7 +1063,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 lambda: self.search_tools.search_events(
                     query, filters=dict(filters),
                     origin=travel.get("origin"), method=travel.get("method"),
-                    limit=8,
+                    limit=8, **travel.get("ranking", {}),
                 ),
                 trace,
             )
@@ -993,14 +1097,20 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             session.selected_occurrence_id = None
             self._stash_superseded_occurrences(session)
         session.last_occurrences = flatten_occurrences(cards)
-        offer = _relaxation_offer(filters, result)
-        if offer is None and not result.get("events"):
-            offer = self._saved_filter_offer(session, filters)
+        offer = None
+        if not result.get("verification_incomplete"):
+            saved = {name for name, meta in applied["filter_sources"].items()
+                     if meta["source"] == "saved_preference"}
+            offer = _relaxation_offer(filters, result, saved_filters=saved)
+            if offer is None and "filter_relaxation" not in result and not result.get("events"):
+                offer = self._saved_filter_offer(session, filters)
         display_query = query
         if soft_borough and query.endswith(f" in {soft_borough}"):
             display_query = query[: -len(f" in {soft_borough}")]
-        message = self._result_message(display_query, filters, result, offer,
-                                       soft_borough=soft_borough)
+        message = self._result_message(
+            display_query, filters, result, offer, soft_borough=soft_borough,
+            search_preference=bool(_soft_borough_from_texts(session.soft_preferences)),
+        )
         if offer:
             session.pending_relaxation = {"updates": offer["updates"],
                                           "question": offer["question"]}
@@ -1008,6 +1118,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             message, trace=trace, applied=applied, events=cards,
             diagnostics={
                 "eligible_count": result.get("eligible_count"),
+                "verification_incomplete": bool(result.get("verification_incomplete")),
                 "unverified_counts": result.get("unverified_counts") or {},
                 "provider_errors": result.get("provider_errors") or [],
                 "no_route_count": result.get("no_route_count") or 0,
@@ -1308,7 +1419,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 "search_events",
                 lambda: self.search_tools.search_events(
                     query, filters=dict(filters), origin=travel.get("origin"),
-                    method=travel.get("method"), limit=limit),
+                    method=travel.get("method"), limit=limit, **travel.get("ranking", {})),
                 trace)
         except Exception:
             return self._reply("Today's picks couldn't load right now.", trace=trace,
@@ -1330,25 +1441,26 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                    "Nothing new matches your saved preferences right now.")
         return self._reply(message, trace=trace, applied=applied, events=cards)
 
-    def _result_message(self, query, filters, result, offer, soft_borough=None):
+    def _result_message(self, query, filters, result, offer, soft_borough=None,
+                        *, search_preference=False):
         events = result.get("events") or []
         scope = _filters_text(filters)
         where = f" {scope}" if scope else ""
-        if query == BROWSE_ALL_QUERY:
-            # A broad browse has no topic worth quoting back to the user.
-            message = (f"I found {len(events)} thing{'' if len(events) == 1 else 's'} to do{where}."
-                       if events else f"I couldn't find anything{where} in this search.")
-        elif events:
-            message = (f"I found {len(events)} matching "
-                       f"opportunit{'y' if len(events) == 1 else 'ies'} "
-                       f"for “{query}”{where}.")
+        if events:
+            noun = "event" if len(events) == 1 else "events"
+            message = f"I found {len(events)} matching {noun}{where}."
+            if soft_borough:
+                preference = "preferences for this search" if search_preference else "profile preferences"
+                message += f" Results are ranked to favor your {preference}."
         else:
-            message = (f"I couldn't find qualifying options for “{query}”"
-                       f"{where} in this search.")
-        if soft_borough:
-            message += (f" Results are ranked to favor {soft_borough} (a "
-                        "flexible preference, not a hard filter), so matches "
-                        "from other boroughs can appear.")
+            message = f"I couldn't find any matching events{where}."
+        if result.get("verification_incomplete"):
+            if events:
+                message += " I reached the time limit for checking more listings."
+            else:
+                message = ("I ran out of time checking listings"
+                           f"{where} before I could confirm a match.")
+            return message
         notes = _diagnostic_notes(
             result, exclude={offer["diagnostic"]} if offer and offer.get("diagnostic") else ())
         if notes:

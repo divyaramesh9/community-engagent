@@ -25,6 +25,7 @@ import argparse
 from datetime import datetime
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -33,16 +34,18 @@ import sys
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from agent import Agent, PREFERENCE_KEYS, flatten_occurrences, validate_preference_updates
 import calendar_approval
 import event_media
-from scrape_events import catalog_freshness, prepare_database
-from event_retrieval import DB_PATH as EVENT_DB_PATH, NY, LexicalRanker
+import gemini_keys
+from scrape_events import catalog_freshness, live_source_verifier, prepare_database
+from event_retrieval import DB_PATH as EVENT_DB_PATH, NY, LexicalRanker, event_mode
 from subway_stations import station_options
-from tools import CalendarTools, EventSearchTools
+from tools import CalendarTools, EventSearchTools, display_details_registrar
 from user_db import DB_PATH as USER_DB_PATH, UserStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,16 +55,23 @@ PAGE = (Path(__file__).resolve().parent / "static" / "index.html").read_text(enc
 
 
 def build_agent(user_db=None, db=None, *, verify=True, interpreter=None, now=None,
-                include_event_weather=True):
+                include_event_weather=True, ranker_mode="auto"):
     store = UserStore(user_db or USER_DB_PATH)
     encoder, reranker = MODELS / "encoder", MODELS / "reranker"
-    if (encoder / "model.onnx").exists() and (reranker / "model.onnx").exists():
+    if ranker_mode == "lexical":
+        ranker, ranker_name = LexicalRanker(), "lexical (selected)"
+    elif (encoder / "model.onnx").is_file() and (
+        ranker_mode != "rerank" or (reranker / "model.onnx").is_file()
+    ):
         from hybrid_event_ranker import HybridRanker
-        ranker, ranker_name = HybridRanker(encoder, reranker), "hybrid (ONNX)"
+        if ranker_mode == "rerank":
+            ranker, ranker_name = HybridRanker(encoder, reranker), "hybrid (ONNX rerank)"
+        else:
+            ranker, ranker_name = HybridRanker(encoder), "hybrid (BM25 + embeddings)"
     else:
         ranker, ranker_name = LexicalRanker(), "lexical fallback (models missing)"
     if verify:
-        from scrape_events import live_source_verifier as verifier_factory
+        verifier_factory = live_source_verifier
     else:
         verifier_factory = lambda: None  # fixture catalogs only
     tools = EventSearchTools(
@@ -127,6 +137,56 @@ def mutation_for_ui(calendar, mutation):
     return shown
 
 
+def catalog_calendar_options(db_path, selection):
+    """Resolve explicit occurrences, including bookmarks saved before shift IDs."""
+    ids = selection.get("event_ids")
+    ids = [value for value in ids[:100] if type(value) is int] if isinstance(ids, list) else []
+    legacy = set()
+    dates = selection.get("dates")
+    key = selection.get("key")
+    if isinstance(key, str) and isinstance(dates, list):
+        legacy = {(row["start_date"], row["start_time"]) for row in dates[:100]
+                  if isinstance(row, dict) and isinstance(row.get("start_date"), str)
+                  and isinstance(row.get("start_time"), str)}
+
+    def norm(value):
+        return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
+    if not db_path.is_file():
+        return []
+    with sqlite3.connect(db_path) as db:
+        db.row_factory = sqlite3.Row
+        days = sorted({day for day, _ in legacy})
+        id_marks = ",".join("?" for _ in ids) or "NULL"
+        day_marks = ",".join("?" for _ in days) or "NULL"
+        rows = db.execute(
+            "SELECT * FROM events WHERE status = 'scheduled' AND "
+            f"(event_id IN ({id_marks}) OR start_date IN ({day_marks})) "
+            "ORDER BY start_date, start_time, event_id", [*ids, *days]).fetchall()
+        options = []
+        now = datetime.now(NY)
+        for row in rows:
+            matches_bookmark = (
+                (row["start_date"], row["start_time"]) in legacy
+                and key == norm(row["title"]) + "|" + norm(row["organizer"])
+            )
+            if row["event_id"] not in ids and not matches_bookmark:
+                continue
+            try:
+                start = datetime.fromisoformat(f'{row["start_date"]}T{row["start_time"]}')
+                start = start.replace(tzinfo=ZoneInfo(row["timezone"] or NY.key))
+            except (ValueError, ZoneInfoNotFoundError):
+                continue
+            if start <= now:
+                continue
+            event = dict(row)
+            event["display_location"] = ("Online" if event_mode(event) == "online" else
+                                         row["venue_name"] or row["street_address"] or
+                                         row["location_text"] or row["borough"])
+            options.append(event)
+        return options
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8000)
@@ -134,6 +194,8 @@ def main():
     parser.add_argument("--user-db", type=Path, default=USER_DB_PATH)
     parser.add_argument("--no-verify", action="store_true",
                         help="skip live publisher verification (fixture catalogs only)")
+    parser.add_argument("--ranker", choices=["auto", "lexical", "rerank"], default="auto",
+                        help="auto combines keyword and embedding ranks; rerank also uses the cross encoder")
     parser.add_argument("--interpreter", choices=["rule", "gemini"], default=None)
     parser.add_argument(
         "--simulate-provider-outage", choices=["travel", "weather", "both"],
@@ -167,7 +229,8 @@ def main():
             catalog_migration = f"deferred: {error}"
     agent, ranker_name = build_agent(
         args.user_db, args.db, verify=not args.no_verify,
-        interpreter=interpreter, include_event_weather=not args.no_event_weather)
+        interpreter=interpreter, include_event_weather=not args.no_event_weather,
+        ranker_mode=args.ranker)
     if args.simulate_provider_outage in {"travel", "both"}:
         def failed_travel(*_args, **_kwargs):
             from tools import ProviderError
@@ -185,6 +248,7 @@ def main():
     sessions = {}
     MAX_SESSIONS = 200   # in-memory demo sessions; the oldest are dropped first
     MAX_SHOWN = 600      # event rows remembered per browser session
+    details_slots = threading.BoundedSemaphore(6)
     import interpreter as interp_mod
     status = {
         "catalog": str(args.db) + (" (missing!)" if not args.db.exists() else ""),
@@ -205,19 +269,34 @@ def main():
     # scheduled refresh in a child process; scrape_events' own lock file stops an
     # overlap with a cron run, and this flag stops two from this server.
     refresh_state = {"running": False, "started_at": None, "finished_at": None,
-                     "exit_code": None, "result": None}
+                     "exit_code": None, "result": None,
+                     "enrich": False, "enrichment": None}
     refresh_guard = threading.Lock()
 
     def refresh_snapshot():
         with refresh_guard:
             return dict(refresh_state)
 
-    def run_refresh():
+    def run_refresh(enrich):
         command = [sys.executable, str(Path(__file__).resolve().parent / "scrape_events.py"),
-                   "--db", str(args.db), "--gemini-max-requests", "0"]
+                   "--db", str(args.db)]
+        if not enrich:
+            command.extend(["--gemini-max-requests", "0"])
+        enrichment = None
         try:
-            code = subprocess.run(command, cwd=ROOT, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=15 * 60).returncode
+            completed = subprocess.run(command, cwd=ROOT, capture_output=enrich,
+                                       stdout=None if enrich else subprocess.DEVNULL,
+                                       stderr=None if enrich else subprocess.DEVNULL,
+                                       text=True, errors="replace", timeout=15 * 60)
+            code = completed.returncode
+            if enrich:
+                counts = re.search(
+                    r"^Gemini enrichment: (\d+) listings processed in (\d+) requests$",
+                    completed.stdout, re.MULTILINE,
+                )
+                if counts:
+                    enrichment = {"listings": int(counts[1]), "requests": int(counts[2]),
+                                  "stopped": "Gemini enrichment stopped (" in completed.stderr}
         except subprocess.TimeoutExpired:
             code = None
         except OSError:
@@ -225,15 +304,17 @@ def main():
         result = {0: "ok", 1: "partial", 2: "busy"}.get(code, "timeout" if code is None else "failed")
         with refresh_guard:
             refresh_state.update(running=False, finished_at=datetime.now().astimezone().isoformat(),
-                                 exit_code=code, result=result)
+                                 exit_code=code, result=result, enrichment=enrichment)
 
-    def start_refresh():
+    def start_refresh(enrich):
         with refresh_guard:
             if refresh_state["running"]:
                 return False
             refresh_state.update(running=True, started_at=datetime.now().astimezone().isoformat(),
-                                 finished_at=None, exit_code=None, result=None)
-        threading.Thread(target=run_refresh, name="catalog-refresh", daemon=True).start()
+                                 finished_at=None, exit_code=None, result=None,
+                                 enrich=enrich, enrichment=None)
+        threading.Thread(target=run_refresh, args=(enrich,), name="catalog-refresh",
+                         daemon=True).start()
         return True
 
     def new_chat_session(record, title=None):
@@ -257,7 +338,8 @@ def main():
     def new_session():
         sid = secrets.token_urlsafe(24)
         record = {"csrf": secrets.token_urlsafe(32),
-                  "chats": {}, "chat_meta": [], "shown": {}}
+                  "chats": {}, "chat_meta": [], "shown": {},
+                  "event_calendar": agent.new_session(), "display_details": {}}
         while len(sessions) >= MAX_SESSIONS:
             sessions.pop(next(iter(sessions)))
         sessions[sid] = record
@@ -278,6 +360,25 @@ def main():
                 shown[row["event_id"]] = row
         while len(shown) > MAX_SHOWN:
             shown.pop(next(iter(shown)))
+
+    def defer_display_details(record, respond):
+        lookups = []
+        context_token = display_details_registrar.set(lambda lookup, kinds: lookups.append((lookup, kinds)))
+        try:
+            response = respond()
+        finally:
+            display_details_registrar.reset(context_token)
+        allowed = {row["event_id"] for row in flatten_occurrences(response.get("events") or [])
+                   if type(row.get("event_id")) is int}
+        if lookups and allowed:
+            jobs = record["display_details"]
+            token = secrets.token_urlsafe(16)
+            jobs[token] = (allowed, tuple(lookups))
+            while len(jobs) > 16:
+                jobs.pop(next(iter(jobs)), None)
+            response["display_details_token"] = token
+            response["display_details_kinds"] = sorted({kind for _, kinds in lookups for kind in kinds})
+        return response
 
     def shown_to(record, session, event_id):
         """The row for an event this browser can see, or None."""
@@ -380,6 +481,8 @@ def main():
                     {"chat_id": meta["chat_id"], "title": meta["title"]}
                     for meta in record["chat_meta"]]})
             chat_id, chat = self._chat(record, query)
+            if path == "/api/calendar/preview" and query.get("scope") == "event":
+                chat = record["event_calendar"]
             if chat is None:
                 return self._send(404, {"error": "unknown chat"})
             if path == "/api/chat/transcript":
@@ -409,13 +512,42 @@ def main():
                 return self._deny()
 
             if path == "/api/refresh":
-                started = start_refresh()
+                enrich = body.get("enrich", False)
+                if type(enrich) is not bool:
+                    return self._send(400, {"error": "enrich must be a boolean"})
+                if enrich and not gemini_keys.discover_keys():
+                    return self._send(400, {"error": "Set a Gemini API key on the server to use enrichment."})
+                started = start_refresh(enrich)
                 return self._send(202 if started else 409, dict(refresh_snapshot(), started=started))
+
+            if path == "/api/event-details":
+                token, event_id = body.get("token"), body.get("event_id")
+                kind = body.get("kind")
+                if (not isinstance(token, str) or type(event_id) is not int
+                        or kind not in ("travel", "weather")):
+                    return self._send(400, {"error": "Expected a search token, event ID, and detail type."})
+                job = record["display_details"].get(token)
+                if job is None or event_id not in job[0]:
+                    return self._send(404, {"error": "Event details are no longer available."})
+                if not details_slots.acquire(timeout=2):
+                    return self._send(503, {"error": "Event details are busy."})
+                try:
+                    details = {}
+                    for lookup, kinds in reversed(job[1]):
+                        if kind not in kinds:
+                            continue
+                        result = lookup(event_id, kind)
+                        if result is not None:
+                            details = result
+                            break
+                finally:
+                    details_slots.release()
+                return self._send(200, details)
 
             if path == "/api/picks":
                 # Today's picks: built from the saved profile alone, outside every chat.
                 try:
-                    response = agent.recommend_picks()
+                    response = defer_display_details(record, agent.recommend_picks)
                 except Exception:
                     return self._send(500, {"message": "Today's picks couldn't load.", "error": True})
                 remember_shown(record, response)
@@ -426,13 +558,78 @@ def main():
                 meta = record["chat_meta"][-1]
                 return self._send(200, {"chat_id": chat_id, "title": meta["title"]})
 
+            if path == "/api/calendar/propose_form":
+                operation = body.get("operation")
+                entry_id = body.get("entry_id")
+                if operation not in ("add", "edit", "remove", "undo"):
+                    return self._send(400, {"error": "Unknown calendar action."})
+                if operation in ("edit", "remove"):
+                    if type(entry_id) is not int or not 0 < entry_id < 2**63:
+                        return self._send(400, {"error": "Choose a calendar entry."})
+                else:
+                    entry_id = None
+                fields = {}
+                if operation in ("add", "edit"):
+                    fields["title"] = body.get("title")
+                    fields["location"] = body.get("location") or ""
+                    if not all(isinstance(value, str) for value in fields.values()):
+                        return self._send(400, {"error": "Enter a title and a valid location."})
+                    try:
+                        for key in ("starts_at", "ends_at"):
+                            local = datetime.fromisoformat(body[key])
+                            if local.tzinfo is not None:
+                                raise ValueError
+                            aware = local.replace(tzinfo=NY)
+                            if datetime.fromtimestamp(aware.timestamp(), NY) != aware:
+                                raise ValueError
+                            fields[key] = aware.isoformat()
+                    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                        return self._send(400, {"error": "Enter valid New York start and end times."})
+                response = agent.propose_calendar_form(
+                    record["event_calendar"], operation, entry_id, **fields)
+                return self._send(200, response)
+
+            if path == "/api/calendar/event_options":
+                options = catalog_calendar_options(args.db, body)
+                fields = ("event_id", "title", "start_date", "start_time",
+                          "end_date", "end_time", "timezone", "display_location")
+                return self._send(200, {"options": [
+                    {key: item[key] for key in fields} for item in options]})
+
+            if path == "/api/calendar/propose_add" and body.get("scope") == "event":
+                options = catalog_calendar_options(args.db, {"event_ids": [body.get("event_id")]})
+                if not options:
+                    return self._send(404, {"error": "This time is no longer available."})
+                event = options[0]
+                if (body.get("start_date"), body.get("start_time")) != (
+                        event["start_date"], event["start_time"]):
+                    return self._send(409, {"error": "The start time changed. Reopen the event to see the new time."})
+                with sqlite3.connect(args.db) as db:
+                    refs = db.execute(
+                        "SELECT source_name, source_occurrence_key, source_url "
+                        "FROM event_sources WHERE event_id = ? AND active = 1 "
+                        "AND reported_status = 'scheduled' ORDER BY source_url",
+                        (event["event_id"],)).fetchall()
+                event["source_urls"] = ([ref[2] for ref in refs] if args.no_verify
+                                        else live_source_verifier()(event, refs))
+                if not event["source_urls"]:
+                    return self._send(409, {"error": "This time could not be verified with the publisher."})
+                response = agent.propose_event_occurrence(
+                    record["event_calendar"], event["event_id"], event,
+                    custom_end=body.get("custom_end"))
+                return self._send(200, response)
+
             chat_id, session = self._chat(record, body)
+            if (path in {"/api/calendar/cancel", "/api/calendar/confirm"}
+                    and body.get("scope") == "event"):
+                session = record["event_calendar"]
             if session is None:
                 return self._send(404, {"error": "unknown chat"})
 
             if path == "/api/chat":
                 try:
-                    response = agent.handle(session, body.get("message") or "")
+                    response = defer_display_details(
+                        record, lambda: agent.handle(session, body.get("message") or ""))
                 except Exception:
                     return self._send(500, {
                         "message": "Something went wrong handling that turn.",
@@ -513,7 +710,7 @@ def main():
             if path == "/api/calendar/cancel":
                 preview_id = str(body.get("preview_id") or "")
                 pending = session.pending_preview or {}
-                if pending.get("preview_id") != preview_id:
+                if not preview_id or pending.get("preview_id") != preview_id:
                     return self._send(409, {"error": "preview is not pending for this session"})
                 calendar.cancel_calendar_preview(preview_id)
                 session.pending_preview = None
@@ -522,7 +719,7 @@ def main():
             if path == "/api/calendar/confirm":
                 preview_id = str(body.get("preview_id") or "")
                 pending = session.pending_preview or {}
-                if pending.get("preview_id") != preview_id:
+                if not preview_id or pending.get("preview_id") != preview_id:
                     return self._send(409, {"error": "preview is not pending for this session"})
                 try:
                     mutation = calendar_approval.read_preview(store, preview_id)
@@ -558,6 +755,5 @@ if __name__ == "__main__":
     # helpers with os.environ already patched must never have a real .env
     # file leak real keys into them. load_env_file() never overrides
     # already-set vars and only returns variable NAMES, never values.
-    import gemini_keys
     gemini_keys.load_env_file(ROOT / ".env")
     main()

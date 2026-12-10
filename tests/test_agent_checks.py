@@ -471,6 +471,29 @@ class TestSafetyAndBounds(AgentCase):
         self.assertEqual(response["trace"]["model_calls"], 2)
         self.assertEqual(stub.calls, [])
 
+    def test_search_timeout_trace_records_current_stage(self):
+        from threading import Event
+        from agent import ToolTimeout
+        from tools import search_stage_reporter
+
+        agent = self.make([])
+        agent.tool_timeout = 0.2
+        release = Event()
+        self.addCleanup(release.set)
+
+        def stalled_search():
+            search_stage_reporter.get()("ranking")
+            release.wait(3)
+
+        trace = {"tool_calls": []}
+        with self.assertRaises(ToolTimeout):
+            agent._run_tool("search_events", stalled_search, trace)
+
+        call = trace["tool_calls"][0]
+        self.assertEqual(call["status"], "timeout")
+        self.assertEqual(call["last_stage"], "ranking")
+        self.assertGreater(call["stage_ms"]["ranking"], 0)
+
     def test_interpreter_failure_is_recoverable(self):
         class Broken:
             def __call__(self, context):

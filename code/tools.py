@@ -6,9 +6,11 @@ Inputs use ISO 8601 datetimes with an explicit UTC offset, for example
 """
 
 import concurrent.futures
+from contextvars import ContextVar
 from dataclasses import asdict, fields
 from datetime import date, datetime, time, timezone
 from functools import lru_cache
+from itertools import combinations
 import json
 from math import isfinite
 import os
@@ -25,6 +27,44 @@ from event_retrieval import (
 from scrape_events import live_source_verifier
 import calendar_approval
 from user_db import UserStore
+
+
+search_stage_reporter = ContextVar("search_stage_reporter", default=None)
+display_details_registrar = ContextVar("display_details_registrar", default=None)
+
+
+RELAXABLE_FILTERS = (
+    ("borough requirement", ("boroughs",)),
+    ("location requirement", ("location",)),
+    ("date range", ("date_from", "date_to")),
+    ("days of the week", ("weekdays",)),
+    ("start-time window", ("start_time_from", "start_time_to")),
+    ("attendance requirement", ("attendance_mode",)),
+    ("indoor or outdoor requirement", ("setting", "include_unknown_setting")),
+    ("travel-time limit", ("max_travel_minutes",)),
+    ("calendar conflict requirement", ("avoid_calendar_conflicts",)),
+    ("weather requirement", ("max_precipitation_probability",)),
+)
+
+
+def _find_filter_relaxation(options, run_search, deadline):
+    active = [(label, keys) for label, keys in RELAXABLE_FILTERS
+              if any(options.get(key) is not None and options[key] is not False
+                     and options[key] != () for key in keys)]
+    for size in range(1, len(active) + 1):
+        for group in combinations(active, size):
+            if time_module.monotonic() >= deadline:
+                return None
+            removed = {key for _, keys in group for key in keys}
+            probe = run_search({key: value for key, value in options.items() if key not in removed}, 1)
+            if probe.events:
+                return {
+                    "updates": {key: None for key in options if key in removed},
+                    "labels": [label for label, _ in group],
+                }
+            if probe.verification_incomplete:
+                return None
+    return None
 
 
 def parse_time(value, name):
@@ -64,6 +104,9 @@ class EventSearchTools:
         self, query: str, *, filters: dict | None = None, limit: int = 8,
         origin: str | None = None, method: str | None = None,
         departure_time: str | None = None,
+        preferred_availability: str | None = None,
+        preferred_attendance_mode: str | None = None,
+        preferred_travel_minutes: float | None = None,
     ) -> dict:
         """Search local civic events using topical text and explicit hard filters.
 
@@ -139,15 +182,47 @@ class EventSearchTools:
             travel_time = event_travel_time(origin, method, departure_time)
         ranking_query = "" if query.strip().casefold() == BROWSE_ALL_QUERY else query
         weather = EventWeatherProvider(self.weather_forecast or get_weather_forecast)
-        result = asdict(search_events(
-            ranking_query, EventFilters(**options), limit=min(limit, 8),
-            user_store=self.store, db_path=self.db_path, ranker=self.ranker,
-            travel_time=travel_time,
-            precipitation_probability=weather.precipitation_probability,
-            verify_source=self.source_verifier_factory(),
-        ))
-        if self.include_event_weather:
-            attach_event_weather(result.get("events") or [], weather)
+        report_stage = search_stage_reporter.get()
+        register_details = display_details_registrar.get()
+        verify_source = self.source_verifier_factory()
+        deadline = time_module.monotonic() + 23
+
+        def run_search(requirements, result_limit):
+            return search_events(
+                ranking_query, EventFilters(**requirements), limit=result_limit,
+                user_store=self.store, db_path=self.db_path, ranker=self.ranker,
+                travel_time=(travel_time if register_details is None
+                             or requirements.get("max_travel_minutes") is not None
+                             or preferred_travel_minutes is not None else None),
+                precipitation_probability=weather.precipitation_probability,
+                verify_source=verify_source, report_stage=report_stage,
+                verification_budget=max(0, deadline - time_module.monotonic()),
+                check_unknown_borough=False,
+                preferred_availability=preferred_availability,
+                preferred_attendance_mode=preferred_attendance_mode,
+                preferred_travel_minutes=preferred_travel_minutes,
+            )
+
+        result = asdict(run_search(options, min(limit, 8)))
+        result["filter_relaxation"] = None
+        if limit and not result["events"] and not result["verification_incomplete"]:
+            result["filter_relaxation"] = _find_filter_relaxation(options, run_search, deadline)
+        if register_details is not None:
+            optional_travel = (
+                travel_time if options.get("max_travel_minutes") is None
+                and preferred_travel_minutes is None else None
+            )
+            if optional_travel or self.include_event_weather:
+                register_details(_display_lookup(
+                    result["events"], optional_travel,
+                    weather if self.include_event_weather else None,
+                ), tuple(kind for kind, enabled in (
+                    ("travel", bool(optional_travel)), ("weather", self.include_event_weather),
+                ) if enabled))
+        elif self.include_event_weather:
+            if report_stage is not None:
+                report_stage("result_weather")
+            attach_event_weather(result.get("events") or [], weather, timeout=5)
         return result
 
 
@@ -478,6 +553,42 @@ def _occurrence_event_copy(card, option):
         if option.get(key) is not None:
             merged[key] = option[key]
     return merged
+
+
+def _display_lookup(events, travel_time, weather):
+    """Build a lookup restricted to rows selected by this exact search."""
+    rows = {
+        row["event_id"]: row
+        for event in events
+        for row in (event.get("occurrences") or [event])
+    }
+
+    def lookup(event_id, kind):
+        event = rows.get(event_id)
+        if event is None:
+            return None
+        if kind == "travel" and travel_time is not None:
+            minutes = event.get("travel_minutes")
+            if minutes is None:
+                try:
+                    minutes = travel_time(event)
+                except NoRoute:
+                    return {"travel_status": "no_route"}
+                except ProviderError as error:
+                    return {"travel_status": error.code}
+                except (ValueError, OSError):
+                    return {"travel_status": "service_failure"}
+            if minutes is not None and isfinite(minutes) and minutes >= 0:
+                return {"travel_minutes": minutes}
+            return {"travel_status": "location_unavailable"}
+        if kind == "weather" and weather is not None:
+            immediate, key = weather.prepare(event)
+            forecast = (public_weather_details(immediate) if immediate is not None
+                        else weather.public_lookup(*key))
+            return {"weather": forecast}
+        return None
+
+    return lookup
 
 
 def attach_event_weather(events, provider, *, max_workers=4, timeout=10):

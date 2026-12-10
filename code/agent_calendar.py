@@ -233,7 +233,7 @@ class CalendarWorkflow:
                       "action": action, "conflict": conflict},
         )
 
-    def _propose_event_add(self, session, calendar, trace, known=None):
+    def _propose_event_add(self, session, calendar, trace, known=None, *, custom_end=None):
         if known is not None:
             # A row the server itself showed this browser (another chat, or
             # Today's picks); it carries the same verified fields as a result row.
@@ -307,23 +307,35 @@ class CalendarWorkflow:
             return self._reply(message, trace=trace,
                                needs_clarification=True)
 
-        if not occurrence.get("end_time"):
-            return ask_for_end_time(
-                "That shift doesn't publish an end time. What concrete "
-                "end time should I use (for example “5 pm”), or say cancel?")
+        end_message = ("That shift doesn't publish an end time. What concrete "
+                       "end time should I use (for example “5 pm”), or say cancel?")
         end_day = occurrence.get("end_date") or occurrence["start_date"]
         try:
             end = datetime.combine(
                 date.fromisoformat(end_day),
-                time.fromisoformat(occurrence["end_time"]), tzinfo=zone)
+                time.fromisoformat(occurrence.get("end_time") or ""), tzinfo=zone)
         except ValueError:
-            return ask_for_end_time(
-                "That shift's published end time is invalid or missing. "
-                "What concrete end time should I use?")
-        if end <= start:
-            return ask_for_end_time(
-                "That shift's published end time is not after its start. "
-                "What concrete end time should I use instead?")
+            end = None
+            if occurrence.get("end_time"):
+                end_message = ("That shift's published end time is invalid or missing. "
+                               "What concrete end time should I use?")
+        if end is not None and end <= start:
+            end_message = ("That shift's published end time is not after its start. "
+                           "What concrete end time should I use instead?")
+        if end is None or end <= start:
+            if custom_end is None:
+                response = ask_for_end_time(end_message)
+                response["needs_end_time"] = True
+                return response
+            try:
+                end = datetime.strptime(custom_end, "%Y-%m-%dT%H:%M").replace(tzinfo=zone)
+                if end <= start:
+                    raise ValueError
+            except (ValueError, TypeError):
+                response = self._reply("Enter an end date and time after the start.",
+                                       trace=trace, needs_clarification=True)
+                response["needs_end_time"] = True
+                return response
         fields["ends_at"] = end.isoformat()
         return note_earlier_reference(self._preview(session, trace, "add", **fields))
 
@@ -465,7 +477,7 @@ class CalendarWorkflow:
             return response
         return self._preview(session, trace, "remove", entry_id=entry["entry_id"])
 
-    def propose_event_occurrence(self, session, event_id, occurrence=None):
+    def propose_event_occurrence(self, session, event_id, occurrence=None, *, custom_end=None):
         """Trusted UI shortcut: propose adding one already-displayed shift.
 
         occurrence is the server's own copy of a row shown elsewhere in this
@@ -474,7 +486,19 @@ class CalendarWorkflow:
         trace = {"tool_calls": [], "model_calls": 0}
         return self._propose_event_add(
             session, {"operation": "add_event", "event_id": event_id}, trace,
-            known=occurrence if occurrence and occurrence.get("event_id") == event_id else None)
+            known=occurrence if occurrence and occurrence.get("event_id") == event_id else None,
+            custom_end=custom_end)
+
+    def propose_calendar_form(self, session, operation, entry_id=None, **fields):
+        """Use the same preview and undo rules for the calendar dialog."""
+        trace = {"tool_calls": [], "model_calls": 0}
+        if operation == "undo":
+            return self._handle_undo(session, trace)
+        if operation == "remove":
+            return self.propose_entry_removal(session, entry_id)
+        if operation not in {"add", "edit"}:
+            raise ValueError("Unknown calendar action")
+        return self._preview(session, trace, operation, entry_id=entry_id, **fields)
 
     def propose_entry_removal(self, session, entry_id):
         """Trusted UI shortcut: propose removing one saved entry; still needs the preview's Confirm."""
