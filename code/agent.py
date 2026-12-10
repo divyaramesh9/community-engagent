@@ -1098,11 +1098,13 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             self._stash_superseded_occurrences(session)
         session.last_occurrences = flatten_occurrences(cards)
         offer = None
-        if not result.get("verification_incomplete"):
+        if not cards:
             saved = {name for name, meta in applied["filter_sources"].items()
                      if meta["source"] == "saved_preference"}
-            offer = _relaxation_offer(filters, result, saved_filters=saved)
-            if offer is None and "filter_relaxation" not in result and not result.get("events"):
+            if "filter_relaxation" in result or not result.get("verification_incomplete"):
+                offer = _relaxation_offer(filters, result, saved_filters=saved)
+            if (offer is None and "filter_relaxation" not in result
+                    and not result.get("verification_incomplete")):
                 offer = self._saved_filter_offer(session, filters)
         display_query = query
         if soft_borough and query.endswith(f" in {soft_borough}"):

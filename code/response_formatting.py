@@ -211,11 +211,13 @@ def _relaxation_offer(filters, result, *, saved_filters=()):
             requirements = " and ".join(labels)
         else:
             requirements = ", ".join(labels[:-1]) + ", and " + labels[-1]
-        return {
-            "updates": verified["updates"],
-            "question": f"Removing {requirements} would bring up matching events. "
-                        "Search with those changes for this conversation?",
-        }
+        if verified.get("basis") == "catalog":
+            question = (f"The catalog suggests that removing {requirements} could bring up matches. "
+                        "Try that search and check the listings?")
+        else:
+            question = (f"Removing {requirements} would bring up matching events. "
+                        "Search with those changes for this conversation?")
+        return {"updates": verified["updates"], "question": question}
     events = result.get("events") or []
     unknown = result.get("unverified_counts") or {}
     if events and len(events) >= 3:

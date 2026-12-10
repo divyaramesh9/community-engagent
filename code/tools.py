@@ -47,23 +47,43 @@ RELAXABLE_FILTERS = (
 )
 
 
-def _find_filter_relaxation(options, run_search, deadline):
+def _find_filter_relaxation(options, probe, deadline, confirm=None):
     active = [(label, keys) for label, keys in RELAXABLE_FILTERS
               if any(options.get(key) is not None and options[key] is not False
                      and options[key] != () for key in keys)]
+    # Try dropping expensive provider requirements first among equally small
+    # options. This leaves more time to evaluate the other alternatives.
+    active.sort(key=lambda item: not (
+        set(item[1]) & {"max_travel_minutes", "max_precipitation_probability"}))
     for size in range(1, len(active) + 1):
+        unresolved = False
         for group in combinations(active, size):
-            if time_module.monotonic() >= deadline:
+            remaining = deadline - time_module.monotonic()
+            if remaining <= 0:
                 return None
             removed = {key for _, keys in group for key in keys}
-            probe = run_search({key: value for key, value in options.items() if key not in removed}, 1)
-            if probe.events:
-                return {
-                    "updates": {key: None for key in options if key in removed},
-                    "labels": [label for label, _ in group],
-                }
-            if probe.verification_incomplete:
-                return None
+            requirements = {key: value for key, value in options.items() if key not in removed}
+            candidate = probe(requirements, min(remaining, 1.5))
+            if not candidate.events:
+                unresolved |= bool(candidate.verification_incomplete or candidate.provider_errors)
+                continue
+            basis = "catalog"
+            if confirm is not None:
+                budget = min(1.5, deadline - time_module.monotonic())
+                if budget > 0:
+                    checked = confirm(requirements, budget)
+                    if checked.events:
+                        basis = "verified"
+                    elif not (checked.verification_incomplete or checked.provider_errors):
+                        continue
+            return {
+                "updates": {key: None for key in options if key in removed},
+                "labels": [label for label, _ in group],
+                "basis": basis,
+            }
+        if unresolved:
+            # A smaller option may still work. Don't offer a larger combination.
+            return None
     return None
 
 
@@ -187,26 +207,45 @@ class EventSearchTools:
         verify_source = self.source_verifier_factory()
         deadline = time_module.monotonic() + 23
 
-        def run_search(requirements, result_limit):
+        def run_search(requirements, result_limit, *, publisher=verify_source,
+                       budget=None, relaxation_probe=False):
+            stages = report_stage
+            if relaxation_probe and report_stage is not None:
+                stages = lambda name: report_stage("relaxation_" + name)
             return search_events(
                 ranking_query, EventFilters(**requirements), limit=result_limit,
                 user_store=self.store, db_path=self.db_path, ranker=self.ranker,
-                travel_time=(travel_time if register_details is None
-                             or requirements.get("max_travel_minutes") is not None
-                             or preferred_travel_minutes is not None else None),
+                travel_time=(travel_time if requirements.get("max_travel_minutes") is not None
+                             or (not relaxation_probe and (
+                                 register_details is None or preferred_travel_minutes is not None))
+                             else None),
                 precipitation_probability=weather.precipitation_probability,
-                verify_source=verify_source, report_stage=report_stage,
-                verification_budget=max(0, deadline - time_module.monotonic()),
+                verify_source=publisher, report_stage=stages,
+                verification_budget=(max(0, deadline - time_module.monotonic())
+                                     if budget is None else budget),
                 check_unknown_borough=False,
                 preferred_availability=preferred_availability,
                 preferred_attendance_mode=preferred_attendance_mode,
-                preferred_travel_minutes=preferred_travel_minutes,
+                preferred_travel_minutes=None if relaxation_probe else preferred_travel_minutes,
             )
 
         result = asdict(run_search(options, min(limit, 8)))
         result["filter_relaxation"] = None
-        if limit and not result["events"] and not result["verification_incomplete"]:
-            result["filter_relaxation"] = _find_filter_relaxation(options, run_search, deadline)
+        if limit and options and not result["events"]:
+            probe_deadline = time_module.monotonic() + 7
+
+            def catalog_probe(requirements, budget):
+                return run_search(requirements, 1, publisher=None, budget=budget, relaxation_probe=True)
+
+            def live_probe(requirements, budget):
+                return run_search(requirements, 1, budget=budget, relaxation_probe=True)
+
+            # A publisher fetch may still be running when the original search
+            # reaches its deadline. Don't reuse its verifier concurrently.
+            confirm = (live_probe if verify_source is not None
+                       and not result["verification_incomplete"] else None)
+            result["filter_relaxation"] = _find_filter_relaxation(
+                options, catalog_probe, probe_deadline, confirm=confirm)
         if register_details is not None:
             optional_travel = (
                 travel_time if options.get("max_travel_minutes") is None
