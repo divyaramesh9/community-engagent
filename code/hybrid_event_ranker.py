@@ -6,7 +6,7 @@ cross-encoder/ms-marco-MiniLM-L-6-v2 to HybridRanker, then pass it as ranker=
 to event_retrieval.search_events. Reuse the ranker across searches.
 """
 from collections import Counter, defaultdict
-from functools import lru_cache
+from threading import Lock
 from html import unescape
 from math import isfinite, log
 from pathlib import Path
@@ -15,9 +15,10 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
-from event_retrieval import STOP_WORDS, phrase, topic_words, words
+from event_retrieval import keyword_query_terms, phrase, topic_words, words
 
 DEFAULT_MIN_RELEVANCE = -5.0
+RERANK_SHORTLIST_SIZE = 24
 
 
 class Model:
@@ -58,7 +59,7 @@ def bm25(token_lists, query):
     document_counts = [Counter(tokens) for tokens in token_lists]
     avg_length = np.mean([len(tokens) for tokens in token_lists]) or 1
     scores = np.zeros(len(token_lists))
-    for term in set(topic_words(query)) - STOP_WORDS:
+    for term in keyword_query_terms(query):
         df = sum(term in counts for counts in document_counts)
         if not df:
             continue
@@ -102,16 +103,29 @@ class HybridRanker:
     """Recommend up to eight distinct events, each with eligible time slots."""
 
     def __init__(
-        self, encoder_dir, reranker_dir, *, min_relevance=DEFAULT_MIN_RELEVANCE,
+        self, encoder_dir, reranker_dir=None, *, min_relevance=DEFAULT_MIN_RELEVANCE,
         topical_query=None,
     ):
         if not isfinite(min_relevance):
             raise ValueError("min_relevance must be finite")
         self.encoder = Model(encoder_dir, 256)
-        self.reranker = Model(reranker_dir, 384)
+        self.reranker = Model(reranker_dir, 384) if reranker_dir is not None else None
         self.min_relevance = min_relevance
         self.topical_query = topical_query
-        self._embed_documents = lru_cache(maxsize=4)(self.encoder.embed)
+        self._vectors = {}
+        self._cache_lock = Lock()
+
+    def _embed_documents(self, documents):
+        # Reuse individual vectors across overlapping searches and filter changes.
+        with self._cache_lock:
+            missing = [text for text in documents if text not in self._vectors]
+            if missing:
+                missing.sort(key=len)
+                self._vectors.update(zip(missing, self.encoder.embed(missing)))
+            result = {text: self._vectors[text] for text in documents}
+            while len(self._vectors) > 4096:
+                del self._vectors[next(iter(self._vectors))]
+            return result
 
     def __call__(self, query, events, limit):
         return self.rank_candidates(query, events, min(limit, 8))
@@ -144,7 +158,7 @@ class HybridRanker:
             f'{plain(e["title"])}. {plain(e["description"])}' for e in events
         )
         unique_documents = tuple(dict.fromkeys(documents))
-        vectors = dict(zip(unique_documents, self._embed_documents(unique_documents)))
+        vectors = self._embed_documents(unique_documents)
         query_vector = self.encoder.embed([topic])[0]
         semantic = np.array([vectors[document] @ query_vector for document in documents])
         lexical = (
@@ -158,19 +172,32 @@ class HybridRanker:
             series[key].append(event)
         fused = Counter()
         representatives = {}
-        for scores in (lexical, semantic):
+        # Normalized embeddings make this a cosine similarity cutoff.
+        semantic_floor = 0.35
+        signals = ((lexical, 0.0, 0.4), (semantic, semantic_floor, 0.6))
+        if self.reranker is not None:
+            signals = ((lexical, -np.inf, 1.0), (semantic, -np.inf, 1.0))
+        for scores, minimum, weight in signals:
             seen = set()
             for index in np.argsort(-scores, kind="stable"):
+                if not isfinite(scores[index]) or scores[index] <= minimum:
+                    continue
                 key = keys[index]
                 if key not in seen:
                     seen.add(key)
-                    fused[key] += 1 / (60 + len(seen))
+                    fused[key] += weight / (60 + len(seen))
                     representatives.setdefault(key, int(index))
                 if len(seen) == 50:
                     break
 
         ordered_keys = sorted(fused, key=lambda key: (-fused[key], representatives[key]))
-        candidates = [representatives[key] for key in ordered_keys[:50]]
+        if self.reranker is None:
+            results = [
+                dict(events[representatives[key]], score=fused[key])
+                for key in ordered_keys[:limit]
+            ]
+            return self._attach_occurrences(results, series)
+        candidates = [representatives[key] for key in ordered_keys[:RERANK_SHORTLIST_SIZE]]
 
         logits = []
         for offset in range(0, len(candidates), 16):
@@ -186,6 +213,10 @@ class HybridRanker:
             for i, score in ranked
             if isfinite(score) and score > self.min_relevance
         ][:limit]
+        return self._attach_occurrences(results, series)
+
+    @staticmethod
+    def _attach_occurrences(results, series):
         for event in results:
             options = occurrence_options(series[series_key(event)])
             event["occurrences"] = options

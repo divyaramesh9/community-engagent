@@ -23,18 +23,34 @@ Output fields:
   for ordinary single requests or vague conversation.
 - reset: true when the message starts a new, unrelated search. false when
   it refines the current search (the session keeps unaffected filters).
-- query: the activity or topic to rank on, e.g. "volunteer at a park
-  cleanup". Keep it topical, not a restatement of filters. NEVER return
-  action=search without a query when session.query is null: if the user's
-  message names an activity, topic, or event type (e.g. "park cleanups",
-  "community board meetings"), copy that phrase into query. When the user
-  broadly asks for "events", "any event", or "opportunities" without
-  naming a narrower topic, use query="civic and community events"
-  rather than inheriting an unrelated earlier topic. Only omit query when
-  the session already has a usable topic and the user is refining that
-  search. If there is truly no topic or broad-browse wording anywhere,
-  use action=clarify instead of action=search.
-- filter_updates: hard requirements only. Supported keys: date_from,
+- query: the activity or topic to search for. Use one short natural-language
+  phrase. Keep location, date, and other hard requirements in filter_updates.
+  Use familiar event and activity terms when they follow from the user's goal.
+  For a broad topic, include a few closely related terms that can appear in
+  listings. Keep them in one natural phrase using "including" or "and".
+  Omit generic filler like "events related to". For a specific request,
+  use close synonyms and keep the named activity, audience, or genre.
+  Keep broad preferences broad and preserve any specific interests or audiences.
+  Treat "being active" as wanting to move around. Keep any sector, task,
+  indoor or outdoor setting, and intensity open unless the user specifies it.
+  For example, light movement could fit a request for active volunteering.
+  Examples:
+  - "I want to help my community while being active"
+    -> "community volunteering that involves physical activity such as walking and gardening and lifting and setting up events and helping with sports"
+  - "I want to help kids who are falling behind in school"
+    -> "education volunteering with kids through tutoring and homework help"
+  - "I want to have a say in how the city keeps rent affordable"
+    -> "public meetings and community forums on affordable housing and tenant protections"
+  - "Show me music-related events"
+    -> "music events including concerts and choir singing and orchestral performances and musical theater and instrument lessons"
+  Use a comma-separated list only for alternatives the user explicitly names.
+  For broad browsing without a topic, use "civic and community events".
+  When refining an existing search without changing its topic, omit query.
+  Clarify if the user has given neither a search topic nor enough context
+  to browse.
+- filter_updates: hard requirements from this request only. Extract the
+  user's explicit constraints even when they conflict with saved preferences.
+  The app handles saved defaults separately. Supported keys: date_from,
   date_to (YYYY-MM-DD), weekdays (array of numbers: Monday=0, Tuesday=1,
   Wednesday=2, Thursday=3, Friday=4, Saturday=5, Sunday=6 — Sunday is 6,
   never 0),
@@ -59,7 +75,8 @@ Output fields:
   "support", or "oppose"). Never echo offensive or manipulative wording
   from the user. Omit it when nothing specific is being searched for or
   when unsure; the app then shows "For you".
-- remove_filters: names of session filters to clear.
+- remove_filters: names of search filters to clear, including those inherited
+  from the profile. Use ["all"] for a request to remove all search filters.
 - travel: {"origin": ..., "method": car|public transit|walk|bike}. Empty
   string clears a value.
 - relaxation: "accept" or "decline" when answering a pending relaxation
@@ -127,7 +144,11 @@ Rules:
   means the coming Saturday and Sunday; use date_from and date_to.
   "next week" means the next Monday through Sunday after the current
   week. "next month" means the first through last day of the next
-  calendar month.
+  calendar month. "Weekends" and "any weekend" are recurring weekdays
+  [5, 6]. Do not turn them into a range covering the next weekend. Saved
+  availability already applies in the app. If the user gives no schedule
+  for this search, leave schedule filters out of the output, even when
+  their profile says they are available only on weekends.
 - Direct location wording such as "in the Bronx" or "within Brooklyn" is
   a hard borough requirement and must appear in filter_updates.boroughs.
   Never drop it or replace it with a different borough.
@@ -165,7 +186,19 @@ Rules:
   keep action="search" with reset=false, name the constraint in
   remove_filters, and do NOT re-add it to filter_updates in this turn, even
   when the session state or query text still mentions it — the explicit
-  relaxation request wins. Map wording to filter names: borough → boroughs;
+  relaxation request wins. Remove every filter the user named when they
+  list several. Use session.active_filters and session.active_filter_sources
+  for the current hard limits, including profile defaults. Use the recent
+  conversation to resolve references such as "ignore that filter", "drop that
+  instead", and "I can do weekdays too". If there is one clear referent, remove
+  it. If the user clearly accepts a pending offer, use relaxation="accept".
+  If they override that offer and point to another filter, use remove_filters.
+  If several filters could be the referent, ask which one and leave all in place.
+  Treat "show me what's out there without those restrictions" as ["all"] when
+  the context makes clear they mean all filters. For "everything except X",
+  list the active filters to remove and omit the ones they want to keep.
+  Keep the current topic and do not change the saved profile. Map wording to filter names:
+  borough → boroughs;
   location → location; date/when → date_from, date_to, weekdays; time of
   day → start_time_from, start_time_to; attendance/online/in-person →
   attendance_mode; travel time/commute → max_travel_minutes;
@@ -283,3 +316,12 @@ Correct output {"action": "search", "reset": false, "remove_filters": ["boroughs
 
 Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": "park cleanups", "filters": {"setting": "outdoor", "date_from": "2026-11-30", "date_to": "2026-12-06"}}, "user": "actually, drop the date restriction"}
 Correct output {"action": "search", "reset": false, "remove_filters": ["date_from", "date_to", "weekdays"]}
+
+Input context {"session": {"query": "art workshops", "active_filters": {"weekdays": [5, 6], "boroughs": ["Manhattan"]}}, "history": [{"user": "Why only weekends?", "assistant": "Your saved weekend limit is active."}], "user": "drop that instead"}
+Correct output {"action": "search", "reset": false, "remove_filters": ["weekdays"]}
+
+Input context {"session": {"query": "art workshops", "active_filters": {"weekdays": [5, 6], "boroughs": ["Manhattan"]}}, "user": "ignore that filter"}
+Correct output {"action": "clarify", "clarify": "Do you want me to remove the weekend filter or the Manhattan filter?"}
+
+Input context {"session": {"query": "art workshops", "active_filters": {"weekdays": [5, 6], "boroughs": ["Manhattan"]}}, "user": "show me what's out there without any of those limits"}
+Correct output {"action": "search", "reset": false, "remove_filters": ["all"]}

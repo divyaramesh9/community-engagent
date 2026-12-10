@@ -141,9 +141,10 @@ def validate_preference_updates(raw):
             out[key] = list(dict.fromkeys(item.strip() for item in value))
         elif key == "borough":
             out[key] = _canonical_borough(value)
-        elif key == "borough_enforcement":
-            _require(value in {"prefer", "only"},
-                     "borough_enforcement must be prefer or only")
+        elif key in {"borough_enforcement", "availability_enforcement",
+                     "travel_time_enforcement", "attendance_enforcement"}:
+            _require(isinstance(value, str) and value in {"prefer", "only"},
+                     f"{key} must be prefer or only")
             out[key] = value
         elif key == "origin":
             out[key] = _optional_str(value, "origin")
@@ -166,8 +167,14 @@ def validate_preference_updates(raw):
             _require(value in AVAILABILITY_FILTERS,
                      "availability must be weekends, weekday_evenings, or daytime")
             out[key] = value
-    if "borough_enforcement" in out:
-        _require("borough" in out, "borough_enforcement requires a borough update")
+    for mode, preference in (
+        ("borough_enforcement", "borough"),
+        ("availability_enforcement", "availability"),
+        ("travel_time_enforcement", "max_travel_minutes"),
+        ("attendance_enforcement", "attendance_mode"),
+    ):
+        if mode in out:
+            _require(preference in out, f"{mode} requires a {preference} update")
     return out
 
 
@@ -349,8 +356,15 @@ def validate_interpretation(raw):
              and all(isinstance(n, str) for n in removals),
              "remove_filters must be an array of filter names")
     for name in removals:
-        _require(name in FILTER_KEYS, f"cannot remove unsupported filter: {name}")
-    out["remove_filters"] = set(removals) - set(out["filter_updates"])
+        _require(name in FILTER_KEYS or name == "all",
+                 f"cannot remove unsupported filter: {name}")
+    if "all" in removals:
+        _require(action == "search" and len(removals) == 1,
+                 'use remove_filters=["all"] by itself for a search')
+        out["reset"] = False
+        out["remove_filters"] = FILTER_KEYS - out["filter_updates"].keys()
+    else:
+        out["remove_filters"] = set(removals) - set(out["filter_updates"])
 
     travel = raw.get("travel") or {}
     _require(isinstance(travel, dict) and not (set(travel) - {"origin", "method"}),
@@ -427,14 +441,17 @@ def preference_defaults(prefs):
         if canon and prefs.get("borough_enforcement") == "only":
             filters["boroughs"] = (canon,)
     minutes = prefs.get("max_travel_minutes")
-    if type(minutes) in (int, float) and isfinite(minutes) and minutes >= 0:
+    if (prefs.get("travel_time_enforcement") != "prefer"
+            and type(minutes) in (int, float) and isfinite(minutes) and minutes >= 0):
         filters["max_travel_minutes"] = minutes
     if prefs.get("avoid_calendar_conflicts") is True:
         filters["avoid_calendar_conflicts"] = True
-    if prefs.get("attendance_mode") in {"in_person", "online"}:
+    if (prefs.get("attendance_enforcement") != "prefer"
+            and prefs.get("attendance_mode") in {"in_person", "online"}):
         filters["attendance_mode"] = prefs["attendance_mode"]
-    for name, value in AVAILABILITY_FILTERS.get(prefs.get("availability"), {}).items():
-        filters[name] = list(value) if isinstance(value, list) else value
+    if prefs.get("availability_enforcement") != "prefer":
+        for name, value in AVAILABILITY_FILTERS.get(prefs.get("availability"), {}).items():
+            filters[name] = list(value) if isinstance(value, list) else value
     if isinstance(prefs.get("origin"), str) and prefs["origin"].strip():
         travel["origin"] = prefs["origin"].strip()
     method = prefs.get("transport_mode")

@@ -12,6 +12,8 @@ from conversation_terms import (BOROUGHS, DAY_NAMES,
                                 is_clear_memory_request, is_explicit_preference_request,
                                 normalize_transport)
 
+from interpretation_contract import FILTER_KEYS
+
 WEEKDAYS = DAY_NAMES
 MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
           "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
@@ -20,6 +22,73 @@ MONTH_DAY = re.compile(
     r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b"
     r"(?:,?\s*(20\d{2})\b)?", re.I)
 SLASH_DATE = re.compile(r"\b(\d{1,2})/(\d{1,2})(?:/(20\d{2}))?\b")
+
+_RELAX_COMMAND = re.compile(
+    r"(?:(?:please|(?:can|could|would) you|let['’]s)\s+)*"
+    r"(?P<verb>relax|drop|ignore|lift|loosen|broaden|remove|clear|turn off|forget)\s+(?P<target>.+?)"
+    r"(?:\s+please)?[.!?]*$",
+)
+_RELAX_ALL = re.compile(
+    r"(?:all|every)(?: of)?(?: the| my| current| active| search| saved)*"
+    r" (?:filters?|requirements?|restrictions?|constraints?|hard limits?)"
+    r"(?:\s+(?:except(?: for)?|but)\s+(.+))?"
+)
+_DATE_FILTERS = {"date_from", "date_to", "weekdays"}
+_TIME_FILTERS = {"start_time_from", "start_time_to"}
+_RELAX_FILTER_GROUPS = (
+    (r"boroughs?", {"boroughs"}),
+    (r"(?:location|neighborhood|venue|place)s?", {"location"}),
+    (r"(?:date|day)s?", _DATE_FILTERS),
+    (r"weekdays?|weekends?|days of the week", {"weekdays"}),
+    (r"availability|schedule|when", _DATE_FILTERS | _TIME_FILTERS),
+    (r"times?(?: of day)?|start[ -]times?(?: window)?|mornings?|afternoons?|evenings?", _TIME_FILTERS),
+    (r"(?:travel|commute)(?:[ -]times?)?", {"max_travel_minutes"}),
+    (r"attendance(?: mode)?|(?:online|in[ -]person|hybrid)(?:[ -]only)?|remote|virtual", {"attendance_mode"}),
+    (r"settings?|indoors?|outdoors?|indoor[ /-]+outdoor", {"setting", "include_unknown_setting"}),
+    (r"weather|rain|precipitation", {"max_precipitation_probability"}),
+    (r"calendar conflicts?|calendar availability|calendar", {"avoid_calendar_conflicts"}),
+)
+
+
+def explicit_filter_removal(text):
+    """Return a search refinement for an unambiguous removal command."""
+    lower = " ".join(text.casefold().split())
+    command = _RELAX_COMMAND.fullmatch(lower)
+    if not command:
+        return None
+    requested = re.sub(r"\s+(?:for this search|this time|for now)$", "", command["target"])
+    if command["verb"] == "forget" and not re.search(
+        r"\b(?:filters?|requirements?|constraints?|restrictions?|travel(?:[ -]time)? limit)\b",
+        requested,
+    ):
+        return None
+    all_filters = _RELAX_ALL.fullmatch(requested)
+    if requested == "all":
+        return {"action": "search", "reset": False, "remove_filters": sorted(FILTER_KEYS)}
+    named = all_filters[1] if all_filters else requested
+    remove = set()
+    if named:
+        for part in re.split(r"\s*(?:,\s*(?:and\s+)?|\band\b)\s*", named):
+            part = re.sub(r"^(?:the|my|our|only)\s+", "", part.strip())
+            part = re.sub(
+                r"\s+(?:(?:hard )?(?:filters?|requirements?|restrictions?|constraints?|limits?|maximums?))$",
+                "", part,
+            )
+            for aliases, keys in _RELAX_FILTER_GROUPS:
+                if re.fullmatch(aliases, part):
+                    remove.update(keys)
+                    break
+            else:
+                if part in FILTER_KEYS:
+                    remove.add(part)
+                else:
+                    return None
+    if all_filters:
+        remove = FILTER_KEYS - remove
+    if not remove:
+        return None
+    return {"action": "search", "reset": False, "remove_filters": sorted(remove)}
+
 
 BOROUGH_WORDS = {key: borough for key, borough in BOROUGHS.items()
                  if key != "the bronx"}
@@ -146,7 +215,7 @@ class RuleInterpreter:
         calendar_intent = self._calendar_intent(text, lower)
         if calendar_intent:
             return calendar_intent
-        relaxation = self._relaxation_intent(lower)
+        relaxation = self._relaxation_intent(lower, session)
         if relaxation:
             return relaxation
         preference_intent = self._preference_intent(text, lower)
@@ -214,11 +283,11 @@ class RuleInterpreter:
             update["weekdays"] = sorted(set(day_hits))
             if re.search(r"\binstead\b|\bactually\b", lower):
                 remove.update(("date_from", "date_to"))
-        if re.search(r"\bmorning\b", lower):
+        if re.search(r"\bmornings?\b", lower):
             update["start_time_to"] = "12:00"
-        if re.search(r"\bafternoon\b", lower):
+        if re.search(r"\bafternoons?\b", lower):
             update["start_time_from"], update["start_time_to"] = "12:00", "17:00"
-        if re.search(r"\bevening\b|\btonight\b", lower):
+        if re.search(r"\bevenings?\b|\btonight\b", lower):
             update["start_time_from"] = "17:00"
         after_clock = re.search(r"\bafter\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", lower)
         if after_clock:
@@ -299,45 +368,26 @@ class RuleInterpreter:
                               "with those requirements?")
         return out
 
-    def _relaxation_intent(self, lower):
-        """Recognize explicit requests to relax, drop, or remove a requirement.
+    def _relaxation_intent(self, lower, session):
+        removal = explicit_filter_removal(lower)
+        if removal:
+            return removal
 
-        These are search refinements, never new topics: the named constraint
-        goes in remove_filters while the rest of the session is preserved.
-        """
-        session_verb = re.search(r"\b(?:relax|drop|ignore|lift|loosen|broaden)\b", lower)
-        requirement_noun = re.search(r"\b(?:requirement|filter|restriction|constraint)s?\b", lower)
-        travel_limit_forget = bool(
-            re.search(r"\b(?:forget|remove|clear)\b", lower)
-            and re.search(r"\btravel(?:\s+time)?\s+(?:limit|maximum)\b", lower)
-            and not re.search(r"\b(?:saved|default|persistent|remembered)\b", lower))
-        if not (session_verb or travel_limit_forget or (requirement_noun and re.search(r"\b(?:forget|remove|clear)\b", lower))):
-            return None
-        remove = set()
-        if re.search(r"\bboroughs?\b", lower):
-            remove.add("boroughs")
-        if re.search(r"\blocation\b", lower):
-            remove.add("location")
-        if re.search(r"\b(?:date|day|when|weekday)s?\b", lower):
-            remove.update(("date_from", "date_to", "weekdays"))
-        if re.search(r"\btravel\b|\bcommute\b", lower):
-            remove.add("max_travel_minutes")
-        elif re.search(r"\btime\b", lower):
-            remove.update(("start_time_from", "start_time_to"))
-        if re.search(r"\battendance\b|\bonline\b|\bin person\b|\bremote\b|\bvirtual\b", lower):
-            remove.add("attendance_mode")
-        if re.search(r"\bsetting\b|\bindoors?\b|\boutdoors?\b", lower):
-            remove.update(("setting", "include_unknown_setting"))
-        if re.search(r"\bweather\b|\brain\b|\bprecipitation\b", lower):
-            remove.add("max_precipitation_probability")
-        if re.search(r"\bcalendar conflicts?\b", lower):
-            remove.add("avoid_calendar_conflicts")
-        if not remove:
-            return {"action": "message",
-                    "message": "Which requirement should I relax — date, time, "
-                               "borough, attendance, travel, or setting?"}
-        return {"action": "search", "reset": False, "filter_updates": {},
-                "remove_filters": sorted(remove)}
+        command = _RELAX_COMMAND.fullmatch(lower)
+        if command and re.fullmatch(
+            r"(?:it|that|that (?:filter|limit|restriction|requirement|one))(?: instead)?",
+            command["target"],
+        ):
+            if session.get("pending_relaxation"):
+                return {"action": "search", "reset": False, "relaxation": "accept"}
+            active = session.get("active_filters") or {}
+            if len(active) == 1:
+                return {"action": "search", "reset": False, "remove_filters": list(active)}
+            return {"action": "clarify", "clarify": "Which filter should I remove?"}
+        if re.fullmatch(r"(?:relax|loosen|broaden)(?: the)?(?: filters?| requirements?)?[.!?]*", lower):
+            return {"action": "clarify",
+                    "clarify": "Which filters should I relax? You can name one, several, or all of them."}
+        return None
 
     def _travel_weather_intent(self, text, lower, session):
         """Recognize standalone travel/weather follow-ups offline.

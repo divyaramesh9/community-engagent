@@ -6,7 +6,8 @@ filter the event's local start date, with both bounds inclusive.
 """
 
 from collections import Counter
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing, ExitStack
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from html import unescape
@@ -19,6 +20,7 @@ import time as time_module
 from typing import Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from conversation_terms import AVAILABILITY_FILTERS
 from user_db import UserStore
 from event_metadata import GENERAL_TYPES, fingerprint, missing_place
 
@@ -58,6 +60,10 @@ class EventFilters:
     include_unknown_setting: bool = False
 
 
+class VerificationDeadline(Exception):
+    """The search ran out of time for external verification."""
+
+
 @dataclass
 class SearchResult:
     events: list[dict]
@@ -68,6 +74,7 @@ class SearchResult:
     provider_skipped_counts: dict[str, int] = field(default_factory=dict)
     provider_elapsed_ms: dict[str, float] = field(default_factory=dict)
     publisher_verification_ms: float = 0.0
+    verification_incomplete: bool = False
 
 
 # Curated civic-domain synonym groups. Each group's phrases canonicalize to a
@@ -175,6 +182,20 @@ def _singular(word):
 def topic_words(value):
     """Tokenize text for topical scoring with synonym canonicalization."""
     return [_singular(word) for word in re.findall(r"[^\W_]+", canonicalize_topic_text(value))]
+
+
+# These words describe the act of searching or the listings in general.
+# Keep them in document text and in the full text sent to the embedding model.
+KEYWORD_FRAMING_WORDS = {
+    "activity", "any", "as", "event", "find", "including", "involving",
+    "listing", "option", "opportunity", "related", "relating", "show",
+    "some", "such", "thing", "what", "which",
+}
+
+
+def keyword_query_terms(query):
+    """Use topic terms as keyword evidence, excluding search framing words."""
+    return set(topic_words(query)) - STOP_WORDS - KEYWORD_FRAMING_WORDS
 
 
 def words(value):
@@ -298,7 +319,8 @@ def static_fields_match(event, filters, unknown):
     if filters.boroughs:
         borough = borough_name(event["borough"])
         if borough not in {"bronx", "brooklyn", "manhattan", "queens", "staten island"}:
-            if borough not in {"virtual", "online"}:
+            if (borough not in {"virtual", "online"}
+                    and event.get("resolved_attendance_mode") != "online"):
                 unknown["borough"] += 1
             return False
         if borough not in {borough_name(value) for value in filters.boroughs}:
@@ -346,7 +368,7 @@ class LexicalRanker:
             return []
         if not query.strip():
             return [dict(event, score=0.0) for event in events[:limit]]
-        terms = set(topic_words(query)) - STOP_WORDS
+        terms = keyword_query_terms(query)
         scored = [dict(event, score=float(rank_score(terms, event)))
                   for event in events]
         return [event for event in sorted(scored, key=lambda item: -item["score"])
@@ -425,6 +447,9 @@ _BOROUGH_NAMES = {"the bronx": "Bronx", "bronx": "Bronx", "brooklyn": "Brooklyn"
 # Boosts are a share of the spread of relevance scores in this search, so they mean
 # the same for every ranker and never lift an irrelevant event into the results.
 SOFT_BOROUGH_BOOST = 0.35
+SOFT_AVAILABILITY_BOOST = 0.20
+SOFT_ATTENDANCE_BOOST = 0.20
+SOFT_TRAVEL_BOOST = 0.20
 LIKED_ORGANIZER_BOOST = 0.2
 LIKED_TYPE_BOOST = 0.1
 
@@ -441,6 +466,18 @@ def soft_borough_of(query, filters):
     if not match or filters.boroughs:
         return query, None
     return query[:match.start()], _BOROUGH_NAMES[match.group(1).casefold()]
+
+
+def broad_volunteer_query(query, filters):
+    """Use the catalog category only when the entire topic is generic."""
+    topic = phrase(query)
+    for borough in filters.boroughs:
+        topic = topic.removesuffix(" in " + phrase(borough))
+    return bool(re.fullmatch(
+        r"(?:(?:any|all|local) )?(?:volunteer(?:ing|s)?"
+        r"(?: (?:events?|opportunit(?:y|ies)|shifts?|work|activities|projects?|options))?"
+        r"|opportunities to volunteer|ways to volunteer)", topic
+    ))
 
 
 def _validate_search_inputs(filters, limit):
@@ -484,7 +521,13 @@ def search_events(
     verify_source: Callable[[dict, list], list[str]] | None = None,
     limit: int = 10,
     today: date | None = None,
+    report_stage: Callable[[str], None] | None = None,
+    verification_budget: float | None = None,
+    check_unknown_borough: bool = True,
     ranker: Callable[[str, list[dict], int], list[dict]] | None = None,
+    preferred_availability: str | None = None,
+    preferred_attendance_mode: str | None = None,
+    preferred_travel_minutes: float | None = None,
 ) -> SearchResult:
     """Apply local filters, rank candidates, and verify shortlisted shifts.
 
@@ -501,8 +544,21 @@ def search_events(
     Hybrid results include occurrences and occurrence_count. Use the count to
     display "N matching times" when a recommendation offers multiple slots.
     """
+    def stage(name):
+        if report_stage is not None:
+            report_stage(name)
+
+    stage("catalog_filters")
     _validate_search_inputs(filters, limit)
     query, soft_borough = soft_borough_of(query, filters)
+    # Browse eligible volunteer series without requiring the generic topic
+    # to clear the same semantic threshold as a specific activity.
+    volunteer_only = broad_volunteer_query(query, filters)
+    if volunteer_only:
+        query = ""
+    deadline = (time_module.monotonic() + verification_budget
+                if verification_budget is not None else None)
+    verification_incomplete = False
     maximum = filters.max_travel_minutes
     max_precipitation = filters.max_precipitation_probability
 
@@ -519,6 +575,18 @@ def search_events(
     provider_elapsed = Counter()
     publisher_verification_ms = 0.0
 
+    def verify_within_budget(callback, *args):
+        if deadline is None:
+            return callback(*args)
+        remaining = deadline - time_module.monotonic()
+        if remaining <= 0:
+            raise VerificationDeadline
+        task = worker.submit(callback, *args)
+        done, _ = wait([task], timeout=remaining)
+        if not done:
+            raise VerificationDeadline
+        return task.result()
+
     def provider_check(operation, callback, event):
         if callback is None:
             return None
@@ -526,8 +594,9 @@ def search_events(
             skipped[operation] += 1
             return None
         started = time_module.monotonic()
+        stage(operation)
         try:
-            return callback(event)
+            return verify_within_budget(callback, event)
         except ProviderError as error:
             failures[operation, error.code] += 1
             if error.code == "missing_key":
@@ -537,6 +606,7 @@ def search_events(
             return None
         finally:
             provider_elapsed[operation] += (time_module.monotonic() - started) * 1000
+
     candidates = []
     unknown_setting = []
     busy_intervals = []
@@ -548,7 +618,11 @@ def search_events(
             for entry in user_store.list_calendar_entries()
         ]
 
-    with closing(sqlite3.connect(uri, uri=True)) as db:
+    with ExitStack() as stack:
+        db = stack.enter_context(closing(sqlite3.connect(uri, uri=True)))
+        if deadline is not None:
+            worker = ThreadPoolExecutor(max_workers=1)
+            stack.callback(worker.shutdown, wait=False, cancel_futures=True)
         db.row_factory = sqlite3.Row
         # "Not for me" hides the whole event (every date with the same title and host).
         hidden = set()
@@ -607,6 +681,11 @@ def search_events(
             event["setting"] = None if mode == "online" else setting
             if hidden and event_signature(event["title"], event.get("organizer")) in hidden:
                 continue
+            if volunteer_only and phrase(event.get("event_type")) not in {
+                "volunteer shift", "volunteer", "volunteering", "volunteer event",
+                "volunteer opportunity",
+            }:
+                continue
             if not static_fields_match(event, filters, unknown):
                 continue
 
@@ -648,7 +727,7 @@ def search_events(
                 if ranker is not None:
                     rank_candidates = getattr(ranker, "rank_candidates", ranker)
                     return rank_candidates(text, pool, len(pool))
-                terms = set(topic_words(text)) - STOP_WORDS
+                terms = keyword_query_terms(text)
                 scored = [dict(event, score=rank_score(terms, event)) for event in pool]
                 return sorted(
                     (event for event in scored if not text.strip() or event["score"] > 0),
@@ -664,8 +743,10 @@ def search_events(
                     [rank_one(topic) for topic in topics], len(pool))
             return rank_one(query)
 
+        stage("ranking")
         ranked = rank_locally(candidates)
         if unknown_setting and limit:
+            stage("ranking_unknown_setting")
             # Reproduce the broadened shortlist without publisher or Google calls.
             unknown_ids = {event["event_id"] for event in unknown_setting}
             count = len({
@@ -677,8 +758,11 @@ def search_events(
             if count:
                 unknown["setting"] = count
 
+        stage("assemble_results")
+
         def check_shift(event):
             nonlocal no_routes, publisher_verification_ms
+            stage("assemble_results")
             event = dict(event)
             if verify_source is not None:
                 refs = db.execute(
@@ -687,8 +771,12 @@ def search_events(
                 ).fetchall()
                 published = dict(event, **published_locations.get(event["event_id"], {}))
                 verify_started = time_module.monotonic()
-                event["source_urls"] = verify_source(published, refs)
-                publisher_verification_ms += (time_module.monotonic() - verify_started) * 1000
+                stage("publisher_verification")
+                try:
+                    event["source_urls"] = verify_within_budget(verify_source, published, refs)
+                finally:
+                    publisher_verification_ms += (time_module.monotonic() - verify_started) * 1000
+                stage("assemble_results")
                 if not event["source_urls"]:
                     unknown["source_status"] += 1
                     return None
@@ -701,6 +789,7 @@ def search_events(
             minutes = 0 if is_remote else None
             if max_precipitation is not None and not is_remote and event["setting"] != "indoor":
                 probability = provider_check("weather", precipitation_probability, event)
+                stage("assemble_results")
                 if probability is None or not 0 <= probability <= 100:
                     unknown["weather"] += 1
                     return None
@@ -715,6 +804,7 @@ def search_events(
                         no_routes += 1
                         return None
                     minutes = None
+                stage("assemble_results")
                 if minutes is not None and (not isfinite(minutes) or minutes < 0):
                     minutes = None
             if maximum is not None:
@@ -757,11 +847,39 @@ def search_events(
         spread = (max(relevance) - min(relevance)) if len(relevance) > 1 else abs(relevance[0]) if relevance else 0
         unit = spread if spread > 0 else 1e-6
 
+        availability = AVAILABILITY_FILTERS.get(preferred_availability, {})
+        preferred_days = availability.get("weekdays")
+        preferred_from = time.fromisoformat(availability["start_time_from"]) if "start_time_from" in availability else None
+        preferred_to = time.fromisoformat(availability["start_time_to"]) if "start_time_to" in availability else None
+        travel_bonus = (SOFT_TRAVEL_BOOST * unit
+                        if preferred_travel_minutes is not None else 0.0)
+
+        def in_preferred_window(event):
+            if not availability:
+                return False
+            if preferred_days and date.fromisoformat(event["start_date"]).weekday() not in preferred_days:
+                return False
+            if preferred_from or preferred_to:
+                try:
+                    starts = time.fromisoformat(event.get("start_time") or "").replace(tzinfo=None)
+                except ValueError:
+                    return False
+                if preferred_from and starts < preferred_from:
+                    return False
+                if preferred_to and starts > preferred_to:
+                    return False
+            return True
+
         def bonus(event_id):
             event = by_id.get(event_id) or {}
             value = 0.0
             if soft_borough and event.get("borough") == soft_borough:
                 value += SOFT_BOROUGH_BOOST
+            if in_preferred_window(event):
+                value += SOFT_AVAILABILITY_BOOST
+            if (preferred_attendance_mode
+                    and event.get("resolved_attendance_mode") in {preferred_attendance_mode, "hybrid"}):
+                value += SOFT_ATTENDANCE_BOOST
             if (event.get("organizer") or "").casefold() in liked_organizers:
                 value += LIKED_ORGANIZER_BOOST
             elif (event.get("event_type") or "").casefold() in liked_types:
@@ -771,52 +889,91 @@ def search_events(
         def adjusted(group, event_id):
             return group.get("score", 0) + bonus(event_id)
 
-        def ceiling(group):
-            options = group.get("occurrences") or [group]
-            return max(adjusted(group, shift["event_id"]) for shift in options)
-
-        ranked = sorted(ranked, key=ceiling, reverse=True)
-        results = []
+        # The result limit applies to the same title-and-host groups the
+        # browser displays. Rankers can return individual shifts or groups
+        # split by venue. Keep each shift's own score when combining them.
+        series = {}
+        grouped_ids = set()
         for event in ranked:
-            if len(results) >= limit and ceiling(event) <= results[-1].get("score", 0):
+            key = event_signature(event["title"], event.get("organizer"))
+            shifts = series.setdefault(key, {})
+            for option in event.get("occurrences") or [event]:
+                event_id = option["event_id"]
+                if event.get("occurrences"):
+                    grouped_ids.add(event_id)
+                score = adjusted(event, event_id)
+                if event_id not in shifts or score > shifts[event_id]:
+                    shifts[event_id] = score
+
+        ranked_series = sorted(series.values(), key=lambda shifts: max(shifts.values()), reverse=True)
+        # Without a travel ranking boost, the first verified shift is the
+        # series' highest possible score. Check other series before their
+        # extra dates so one popular recurring listing cannot use the budget.
+        def verified_shift(event_id, score):
+            shift = check_shift(by_id[event_id])
+            if shift is None:
+                return None
+            minutes = shift.get("travel_minutes")
+            if travel_bonus and minutes is not None and minutes <= preferred_travel_minutes:
+                score += travel_bonus
+            return dict(shift, score=score)
+
+        selected = []
+        for shifts in ranked_series:
+            if len(selected) >= limit and max(shifts.values()) + travel_bonus <= selected[-1][0]:
                 break
-            if "occurrences" not in event:
-                match = check_shift(event)
-                if match is not None:
-                    match["score"] = adjusted(event, match["event_id"])
-                    results.append(match)
-            else:
-                verified = []
-                representative = None
-                for option in event["occurrences"]:
-                    shift = check_shift(by_id[option["event_id"]])
-                    if shift is None:
-                        continue
-                    if representative is None or adjusted(event, shift["event_id"]) > adjusted(event, representative["event_id"]):
-                        representative = shift
-                    verified.append(dict(
-                        option, score=adjusted(event, shift["event_id"]), setting=shift["setting"], source_urls=shift["source_urls"],
-                        travel_minutes=shift["travel_minutes"],
-                        display_location=shift["display_location"],
-                        venue_name=shift.get("venue_name"), street_address=shift.get("street_address"),
-                        location_text=shift.get("location_text"), borough=shift.get("borough"),
-                        attendance_mode=shift.get("attendance_mode"),
-                        resolved_attendance_mode=shift["resolved_attendance_mode"],
-                        **({"precipitation_probability": shift["precipitation_probability"]}
-                           if "precipitation_probability" in shift else {}),
-                    ))
-                if representative is not None:
-                    results.append(dict(
-                        representative, score=adjusted(event, representative["event_id"]),
-                        occurrences=verified, occurrence_count=len(verified),
-                    ))
-            results.sort(key=lambda item: -item["score"])
-            del results[limit:]
+            pending = iter(sorted(shifts.items(), key=lambda pair: -pair[1]))
+            verified = []
+            try:
+                for event_id, score in pending:
+                    shift = verified_shift(event_id, score)
+                    if shift is not None:
+                        verified.append(shift)
+                        if not travel_bonus and deadline is not None:
+                            break
+            except VerificationDeadline:
+                verification_incomplete = True
+            if verified:
+                selected.append((max(item["score"] for item in verified), verified, pending, len(shifts)))
+                selected.sort(key=lambda item: item[0], reverse=True)
+                del selected[limit:]
+            if verification_incomplete:
+                break
+
+        if deadline is not None and not travel_bonus and not verification_incomplete:
+            # Spend at most a short extra window on verified alternatives.
+            # Interleave cards so one long series cannot crowd out the others.
+            deadline = min(deadline, time_module.monotonic() + 3)
+            remaining = [(verified, pending) for _, verified, pending, _ in selected]
+            while remaining:
+                next_round = []
+                try:
+                    for verified, pending in remaining:
+                        item = next(pending, None)
+                        if item is None:
+                            continue
+                        shift = verified_shift(*item)
+                        if shift is not None:
+                            verified.append(shift)
+                        next_round.append((verified, pending))
+                except VerificationDeadline:
+                    break
+                remaining = next_round
+
+        results = []
+        for _, verified, _, total_shifts in selected:
+            representative = max(verified, key=lambda item: item["score"])
+            if total_shifts > 1 or representative["event_id"] in grouped_ids:
+                verified.sort(key=lambda item: (
+                    item["start_date"], item["start_time"] or "99:99", item["event_id"]))
+                representative = dict(representative, occurrences=verified,
+                                      occurrence_count=len(verified))
+            results.append(representative)
 
     diagnostics = [dict(provider="google", operation=op, code=code, affected_shifts=n)
                    for (op, code), n in sorted(failures.items())]
     return SearchResult(
         results, dict(unknown), len(candidates), diagnostics, no_routes, dict(skipped),
         {key: round(value, 1) for key, value in sorted(provider_elapsed.items())},
-        round(publisher_verification_ms, 1),
+        round(publisher_verification_ms, 1), verification_incomplete,
     )
