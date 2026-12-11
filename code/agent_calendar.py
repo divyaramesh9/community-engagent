@@ -36,10 +36,10 @@ class CalendarWorkflow:
             return self._propose_entry_edit(session, calendar, trace)
         return self._propose_entry_remove(session, calendar, trace)
 
-    def _answer_pending_calendar(self, session, text, trace):
+    def _answer_pending_calendar(self, session, text, trace, *, answer=None):
         lower = " ".join(text.casefold().split())
         pending = session.pending_calendar
-        if re.fullmatch(r"(?:cancel|never mind|stop)[.!]?", lower) and (pending or session.pending_preview):
+        if answer is None and re.fullmatch(r"(?:cancel|never mind|stop)[.!]?", lower) and (pending or session.pending_preview):
             preview = session.pending_preview or {}
             if preview.get("preview_id") and self.calendar_tools is not None:
                 self.calendar_tools.cancel_calendar_preview(preview["preview_id"])
@@ -48,13 +48,15 @@ class CalendarWorkflow:
             return self._reply("Cancelled. Your calendar is unchanged.",
                                trace=trace)
         if pending is None:
-            if (session.pending_preview and not session.pending_relaxation
+            if (answer is None and session.pending_preview and not session.pending_relaxation
                     and re.fullmatch(r"(?:yes|yeah|yep|ok(?:ay)?|sure|confirm)[.!]?", lower)):
                 return self._reply(CHAT_APPROVAL_MESSAGE,
                                    trace=trace, needs_clarification=True)
             return None
 
         state = pending.get("state")
+        if answer is not None and state in {"choose_event", "choose_entry"} and "target" not in answer:
+            return None
         if state == "choose_event":
             pool = self._pending_occurrence_pool(session, pending)
             occurrence, matches = self._resolve_occurrence(
@@ -114,7 +116,15 @@ class CalendarWorkflow:
                 session.pending_calendar = None
                 return self._reply("That proposal became invalid. Please start again.",
                                    trace=trace, error=True)
-            end = self._end_time_answer(text, start)
+            if answer is None:
+                end = self._end_time_answer(text, start)
+            elif "duration_minutes" in answer:
+                end = start + timedelta(minutes=answer["duration_minutes"])
+            elif "end_time" in answer:
+                end = datetime.combine(start.date(), time.fromisoformat(answer["end_time"]),
+                                       tzinfo=start.tzinfo)
+            else:
+                return None
             if end is None:
                 if re.search(r"\d|noon|midnight", text, re.I):
                     return self._reply(
@@ -405,11 +415,16 @@ class CalendarWorkflow:
                            "display_location": entry.get("location")})
         if reference_matches is not None:
             return selected, reference_matches
-        if len(entries) == 1:
-            return entries[0], entries
         return (filtered[0] if len(filtered) == 1 else None), filtered
 
     def _resolve_entry_or_ask(self, session, calendar, trace):
+        if calendar.get("target") == "@recent":
+            entry = next((e for e in self.store.list_calendar_entries()
+                          if e["entry_id"] == session.recent_calendar_id), None)
+            if entry is None:
+                return None, self._reply("Which calendar entry and date do you mean?",
+                                         trace=trace, needs_clarification=True)
+            return entry, None
         entry, matches = self._resolve_entry(calendar)
         if entry is not None:
             return entry, None
@@ -492,8 +507,8 @@ class CalendarWorkflow:
     def propose_calendar_form(self, session, operation, entry_id=None, **fields):
         """Use the same preview and undo rules for the calendar dialog."""
         trace = {"tool_calls": [], "model_calls": 0}
-        if operation == "undo":
-            return self._handle_undo(session, trace)
+        if operation in {"undo", "redo"}:
+            return self._handle_undo(session, trace, redo=operation == "redo")
         if operation == "remove":
             return self.propose_entry_removal(session, entry_id)
         if operation not in {"add", "edit"}:
@@ -505,20 +520,20 @@ class CalendarWorkflow:
         trace = {"tool_calls": [], "model_calls": 0}
         return self._preview(session, trace, "remove", entry_id=entry_id)
 
-    def _handle_undo(self, session, trace):
-        """Propose the exact inverse of the most recent committed change.
-
-        Undo is itself a calendar mutation, so it stops at the same trusted
-        preview/confirmation boundary as every other change; nothing is
-        reverted by chat text alone. Because undo commits are recorded too,
-        repeated undo requests walk the history stack in reverse.
-        """
+    def _handle_undo(self, session, trace, *, redo=False):
+        """Preview undo of the latest change, or redo of the latest undo."""
         trace["workflow"] = "calendar"
         if self.calendar_tools is None:
             return self._reply(
                 "Calendar proposals are not configured in this run.",
                 trace=trace, error=True)
         mutation = self.calendar_tools.last_committed_change()
+        undone = bool(mutation and (mutation.get("history") or {}).get("operation") == "undo")
+        if redo and not undone:
+            return self._reply("There is no calendar undo to redo.", trace=trace)
+        if not redo and undone:
+            return self._reply("The last change is already undone. You can redo it.",
+                               trace=trace)
         if not mutation:
             return self._reply(
                 "There is no committed calendar change to undo. Changes are "
@@ -552,4 +567,6 @@ class CalendarWorkflow:
                 "The entry that change affected is no longer on your "
                 "calendar, so there is nothing to undo it against.",
                 trace=trace, needs_clarification=True)
-        return self._preview(session, trace, inverse, entry_id=entry_id, **fields)
+        history = {"operation": "redo" if redo else "undo", "revision": mutation["revision"]}
+        return self._preview(session, trace, inverse, entry_id=entry_id,
+                             history=history, **fields)

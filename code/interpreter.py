@@ -2,8 +2,8 @@
 
 GeminiInterpreter is the real interpreter when at least one Gemini API key is
 configured (GEMINI_API_KEY_<n>, GEMINI_API_KEYS, or legacy GEMINI_API_KEY —
-see gemini_keys.discover_keys()). RuleInterpreter is a deterministic no-key
-fallback with intentionally narrower coverage. Both return raw interpretation
+see gemini_keys.discover_keys()). RuleInterpreter is an explicit offline mode
+with narrower coverage. Both return raw interpretation
 dicts validated by interpretation_contract.validate_interpretation; neither
 executes code, SQL, or tool calls.
 """
@@ -22,11 +22,11 @@ __all__ = [
 
 
 def default_interpreter(now=None):
-    """Gemini when at least one Gemini API key is configured (in any of the
-    supported env var forms), with the rule interpreter as its per-message
-    fallback; else the offline rule interpreter alone."""
+    """Use Gemini for normal chat. RuleInterpreter is an explicit offline mode."""
     if gemini_keys.discover_keys():
-        # When no Gemini model can answer, the rule reader handles that one
-        # message (limited mode) instead of the agent replying "unavailable".
-        return GeminiInterpreter(fallback=RuleInterpreter(now))
-    return RuleInterpreter(now)
+        return GeminiInterpreter()
+
+    def missing_key(_context):
+        raise RuntimeError("No Gemini API key configured")
+
+    return missing_key

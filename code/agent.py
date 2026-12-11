@@ -23,7 +23,7 @@ import uuid
 from agent_calendar import CalendarWorkflow
 from agent_preferences import PreferenceFeedbackWorkflow
 from agent_travel_weather import TravelWeatherWorkflow
-from conversation_terms import AVAILABILITY_FILTERS, BOROUGHS, PREFERENCE_KEYS
+from conversation_terms import AVAILABILITY_FILTERS, BOROUGHS, PREFERENCE_KEYS, SETTINGS
 from conversation_text import (_borough_exclusions, _compact_reference,
                                _corrected_borough_fragment,
                                _event_position_reference,
@@ -37,16 +37,16 @@ from conversation_text import (_borough_exclusions, _compact_reference,
                                _reference_parts,
                                _start_over_request, _stemmed_tokens,
                                _undo_calendar_request)
-from event_retrieval import BROWSE_ALL_QUERY, NY
+from event_retrieval import BROWSE_ALL_QUERY, NY, phrase
 from interpretation_contract import (InterpretationError, preference_defaults,
                                      validate_interpretation,
                                      validate_preference_updates)
-from rule_interpreter import MONTH_DAY, SLASH_DATE, explicit_filter_removal
+from rule_interpreter import MONTH_DAY, SLASH_DATE, RuleInterpreter, explicit_filter_removal
 from response_formatting import (_diagnostic_notes, _filters_text,
                                  _readable_date, _redacted_interpretation_value,
                                  _relaxation_offer, _soft_borough_from_texts,
                                  event_card, flatten_occurrences, results_heading)
-from style_policy import (NEVER_MIND_MESSAGE, START_OVER_MESSAGE,
+from style_policy import (CHAT_APPROVAL_MESSAGE, NEVER_MIND_MESSAGE, START_OVER_MESSAGE,
                           clean_reply_text, is_tone_override_request,
                           is_appropriate_heading)
 from tools import get_travel_time, get_weather_forecast, search_stage_reporter
@@ -240,6 +240,7 @@ DEFAULT_TRAVEL_METHOD = "public transit"
 SAVED_FILTER_LABELS = (
     (("boroughs",), "borough"),
     (("attendance_mode",), "online or in-person choice"),
+    (("setting",), "indoor or outdoor choice"),
     (("weekdays", "start_time_from", "start_time_to"), "free-time window"),
     (("max_travel_minutes",), "travel-time limit"),
     (("avoid_calendar_conflicts",), "rule to skip calendar overlaps"),
@@ -275,18 +276,21 @@ class Session:
     selected_occurrence_id: int | None = None  # exact row most recently chosen in conversation/UI
     pending_calendar: dict | None = None   # unresolved proposal state; no private details in snapshot
     pending_preview: dict | None = None    # preview_id/action only; never an approval token
+    recent_calendar_id: int | None = None
     pending_preference: dict | None = None # ambiguous persistent update awaiting prefer/only clarification
     pending_travel_weather: dict | None = None  # unresolved standalone lookup; no provider payloads
     history: list = field(default_factory=list)  # [{"user":..., "assistant":...}]
     turn_index: int = 0
     filter_provenance: dict = field(default_factory=dict)  # filter -> {source, turn}
     heading: str | None = None  # the interpreter's label for the current results, if it gave one
+    tone: str = "neutral"
 
     def snapshot(self):
         """State shared with the interpreter. Contains no publisher content."""
         return {
             "query": self.query,
             "heading": self.heading,
+            "tone": self.tone,
             "filters": self.filters,
             "travel": self.travel,
             "soft_preferences": self.soft_preferences,
@@ -295,6 +299,10 @@ class Session:
             "filter_provenance": self.filter_provenance,
             "pending_clarification": self.pending_clarification,
             "pending_relaxation": self.pending_relaxation,
+            "has_pending_calendar_preview": self.pending_preview is not None,
+            "recent_confirmed_calendar_entry": self.recent_calendar_id is not None,
+            "pending_preference_state": (
+                self.pending_preference.get("state") if self.pending_preference else None),
             "last_event_count": len(self.last_event_ids),
             # Whether an event is currently selected (no publisher content):
             # lets the model pass "that"/"there"/"it" through as the target.
@@ -322,6 +330,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         self.search_tools = search_tools
         self.store = store
         self.interpreter = interpreter
+        self.offline_rules = isinstance(interpreter, RuleInterpreter)
         self.calendar_tools = calendar_tools
         self.now = now or (lambda: datetime.now(NY))
         self.model_calls = max(1, model_calls)
@@ -362,6 +371,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             # Tell the user this turn was read by the backup reader.
             response["message"] = f"{response['message']}\n\n{LIMITED_MODE_NOTE}"
             response["degraded"] = True
+        if trace.get("controls"):
+            response["controls"] = trace["controls"]
         trace["elapsed_ms"] = round((time_module.monotonic() - started) * 1000, 1)
         if response.get("needs_clarification"):
             trace["termination"] = "clarification_required"
@@ -390,6 +401,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 self.calendar_tools.cancel_calendar_preview(preview)
             except Exception:
                 pass
+        session.recent_calendar_id = None
         session.query = None
         session.heading = None
         session.filters = {}
@@ -409,8 +421,17 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         session.earlier_occurrences = []
         session.selected_occurrence_id = None
         session.history = []
+        session.tone = "neutral"
 
     def _dispatch(self, session, text, trace):
+        if self.offline_rules:
+            return self._dispatch_offline(session, text, trace)
+        interp = self._interpret(session, text, trace)
+        if interp["action"] == "multi":
+            return self._execute_multi(session, text, interp["tasks"], trace)
+        return self._execute_interpretation(session, text, interp, trace)
+
+    def _dispatch_offline(self, session, text, trace):
         if is_tone_override_request(text):
             return self._reply(
                 "I keep a consistent neutral tone. I can still help with "
@@ -551,15 +572,20 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                     if not _soft_borough_from_texts([item])]
             session.soft_preferences.extend(
                 s for s in interp["soft"] if s not in session.soft_preferences)
-        if _explicit_citywide_request(text):
+        if self.offline_rules and _explicit_citywide_request(text):
             session.citywide = True
             session.filters.pop("boroughs", None)
             session.filter_provenance.pop("boroughs", None)
-        elif _mentions_borough(text):
+        elif "boroughs" in interp["filter_updates"] or (
+                self.offline_rules and _mentions_borough(text)):
             session.citywide = False
+        if _soft_borough_from_texts(interp["soft"]):
+            session.disabled_defaults.discard("boroughs")
 
     def _execute_interpretation(self, session, text, interp, trace):
-        if (interp["action"] in {"calendar", "clarify", "message"}
+        if interp["action"] == "control":
+            return self._execute_control(session, interp["control"], trace)
+        if (self.offline_rules and interp["action"] in {"calendar", "clarify", "message"}
                 and _informational_calendar_question(text)):
             return self._reply(
                 "No calendar change happens unless I prepare an exact "
@@ -568,7 +594,9 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 trace=trace)
         if interp["action"] == "preferences":
             trace["workflow"] = "preferences"
-            return self._handle_preferences(session, text, interp, trace)
+            if self.offline_rules:
+                return self._handle_preferences(session, text, interp, trace)
+            return self._propose_semantic_preferences(session, interp, trace)
         if interp["action"] == "calendar":
             trace["workflow"] = "calendar"
             return self._handle_calendar(session, interp["calendar"], trace)
@@ -579,8 +607,13 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             return self._handle_travel_weather(
                 session, interp["travel_weather"], text, trace)
 
-        if session.pending_relaxation and interp["relaxation"]:
-            return self._handle_relaxation(session, interp, trace)
+        if interp["relaxation"]:
+            if session.pending_relaxation:
+                return self._handle_relaxation(session, interp, trace)
+            return self._reply("There is no pending filter suggestion to answer.",
+                               trace=trace, needs_clarification=True)
+        if not self.offline_rules and interp["action"] == "message":
+            return self._reply(interp["message"], trace=trace)
         # Informational asides must not erase a pending relaxation offer. A
         # new search/clarification or another concrete workflow supersedes it;
         # only an explicit relaxation accept/decline applies the offered change.
@@ -600,6 +633,82 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             return self._reply(interp["message"], trace=trace)
         return self._search(session, trace)
 
+    def _execute_control(self, session, command, trace):
+        operation = command["operation"]
+        if operation == "reset_conversation":
+            self._reset_conversation_state(session)
+            trace["controls"] = {"reset": True}
+            return self._reply(START_OVER_MESSAGE, trace=trace)
+        if operation in {"undo_calendar", "redo_calendar"}:
+            return self._handle_undo(session, trace, redo=operation == "redo_calendar")
+        if operation == "confirm_calendar":
+            if not session.pending_preview:
+                return self._reply("There is no calendar preview waiting for confirmation.",
+                                   trace=trace)
+            return self._reply(CHAT_APPROVAL_MESSAGE, trace=trace, needs_clarification=True)
+        if operation == "select_event":
+            occurrence, _ = self._resolve_occurrence(session, {"target": command["target"]})
+            if occurrence is None:
+                return self._reply("Which displayed event or time did you mean?",
+                                   trace=trace, needs_clarification=True)
+            session.selected_occurrence_id = occurrence["event_id"]
+            session.pending_clarification = None
+            return self._reply("What would you like to know about that event?",
+                               trace=trace, needs_clarification=True)
+        if operation == "set_tone":
+            session.tone = command["tone"]
+            return self._reply(f"I'll use a {session.tone} tone for conversational replies.",
+                               trace=trace)
+        if operation == "cancel":
+            if (command.get("workflow") == "calendar" and session.recent_calendar_id
+                    and not (session.pending_calendar or session.pending_preview)):
+                return self._reply(
+                    "That entry is already on your calendar. Would you like me to prepare its removal?",
+                    trace=trace, needs_clarification=True)
+            return self._cancel_pending(session, command.get("workflow"), trace)
+        if operation == "continue_calendar":
+            reply = self._answer_pending_calendar(session, command.get("target", ""), trace,
+                                                  answer=command)
+        elif operation == "continue_travel_weather":
+            reply = self._answer_pending_travel_weather(session, command.get("target", ""),
+                                                        trace, answer=command)
+        else:
+            reply = self._continue_semantic_preferences(session, command, trace)
+        if reply is not None:
+            return reply
+        return self._reply("That doesn't answer a pending question. What would you like to do?",
+                           trace=trace, needs_clarification=True)
+
+    def _cancel_pending(self, session, workflow, trace):
+        fields = {
+            "calendar": ("pending_calendar", "pending_preview"),
+            "travel_weather": ("pending_travel_weather",),
+            "preferences": ("pending_preference",),
+            "relaxation": ("pending_relaxation",),
+            "search": ("pending_clarification",),
+        }
+        active = [name for name, names in fields.items()
+                  if any(getattr(session, field) for field in names)]
+        if ("preferences" in active and "search" in active
+                and session.pending_clarification.get("question") == session.pending_preference.get("question")):
+            active.remove("search")
+        if workflow is None and len(active) > 1:
+            return self._reply("Which pending action should I cancel?", trace=trace,
+                               needs_clarification=True)
+        targets = active if workflow in (None, "all") else [workflow]
+        if "calendar" in targets and session.pending_preview:
+            self.calendar_tools.cancel_calendar_preview(session.pending_preview["preview_id"])
+            trace["controls"] = {"calendar_cancelled": True}
+        if "preferences" in targets and session.pending_preference and (
+                session.pending_preference.get("question") ==
+                (session.pending_clarification or {}).get("question")):
+            session.pending_clarification = None
+        for name in targets:
+            for field in fields[name]:
+                setattr(session, field, None)
+        return self._reply("Cancelled the pending request." if set(targets) & set(active)
+                           else NEVER_MIND_MESSAGE, trace=trace)
+
     def _context(self, session, text):
         now = self.now()
         preferences = self._preferences()
@@ -607,6 +716,12 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         snapshot = session.snapshot()
         snapshot["active_filters"] = active_filters
         snapshot["active_filter_sources"] = self._filter_sources(session, active_filters)
+        if not self.offline_rules and self.calendar_tools is not None:
+            history_tip = getattr(self.calendar_tools, "last_committed_change", None)
+            latest = history_tip() if history_tip is not None else None
+            undone = bool(latest and (latest.get("history") or {}).get("operation") == "undo")
+            snapshot["calendar_can_undo"] = bool(latest and not undone)
+            snapshot["calendar_can_redo"] = undone
         return {
             "now_nyc": now.isoformat(timespec="seconds"),
             "today": now.date().isoformat(),
@@ -757,6 +872,10 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
 
     def _interpret(self, session, text, trace):
         context = self._context(session, text)
+        title_lookup = getattr(self.search_tools, "mentioned_catalog_title", None)
+        title = title_lookup(text) if title_lookup and not self.offline_rules else None
+        if title:
+            context["matched_catalog_title"] = title
         last_error = None
         for _ in range(self.model_calls):
             trace["model_calls"] += 1
@@ -790,9 +909,17 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                     if task["action"] == "preferences":
                         known_prefs.update(task.get("preference_updates") or {})
                 for task in checks:
-                    task = self._enforce_explicit_search_intent(
-                        session, text, task, preferences=known_prefs)
-                    if (task["action"] == "search"
+                    if self.offline_rules:
+                        task = self._enforce_explicit_search_intent(
+                            session, text, task, preferences=known_prefs)
+                    if title and phrase(text) == title and task["action"] == "message":
+                        raise InterpretationError(
+                            "The entire message matches a civic catalog listing title. "
+                            "Use search with the exact title as the query.")
+                    if (title and task["action"] == "search" and not task.get("relaxation")
+                            and (phrase(text) == title or task.get("query") == title)):
+                        task["query"] = title
+                    if (task["action"] == "search" and not task.get("relaxation")
                             and not self._effective_query(session, task)):
                         raise InterpretationError(
                             "action=search requires a query: copy the activity "
@@ -922,6 +1049,11 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         if (session.citywide or session.filters.get("location")
                 or _soft_borough_from_texts(session.soft_preferences)):
             filters.pop("boroughs", None)
+        if session.filters.get("attendance_mode") == "online":
+            for name in ("boroughs", "location", "setting"):
+                filters.pop(name, None)
+        if session.filters.get("attendance_mode", filters.get("attendance_mode")) == "online":
+            filters.pop("setting", None)
         filters.update(session.filters)
         travel = {**travel, **session.travel}
         ranking = {}
@@ -929,6 +1061,11 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 and prefs.get("attendance_mode") in {"in_person", "online"}
                 and "attendance_mode" not in (session.filters.keys() | session.disabled_defaults)):
             ranking["preferred_attendance_mode"] = prefs["attendance_mode"]
+        if (prefs.get("setting_enforcement") == "prefer"
+                and prefs.get("setting") in SETTINGS
+                and filters.get("attendance_mode") != "online"
+                and "setting" not in (session.filters.keys() | session.disabled_defaults)):
+            ranking["preferred_setting"] = prefs["setting"]
         if (saved_schedule and not explicit_schedule
                 and not session.disabled_defaults.intersection(saved_schedule)
                 and prefs.get("availability_enforcement") == "prefer"):
@@ -971,7 +1108,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             or re.search(r"\bcitywide\b", query.casefold())
         )
         soft_applied = None
-        if (soft_borough and not filters.get("boroughs") and not session.citywide
+        if (soft_borough and filters.get("attendance_mode") != "online"
+                and not filters.get("boroughs") and not session.citywide
                 and "boroughs" not in session.disabled_defaults
                 and not query_mentions_borough and not query_requests_citywide):
             if query:
@@ -1366,6 +1504,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         # Only the exact updates proposed earlier are applied. A removed filter
         # stays off for this conversation even when it came from a saved
         # preference; the saved preference itself is left unchanged.
+        session.heading = None
         for name, value in pending["updates"].items():
             if value is None:
                 session.filters.pop(name, None)
@@ -1467,19 +1606,10 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             result, exclude={offer["diagnostic"]} if offer and offer.get("diagnostic") else ())
         if notes:
             message += " Note: " + "; ".join(notes) + "."
-        browse_only = query == BROWSE_ALL_QUERY and not (
-            set(filters or {}) - {"date_from", "date_to", "weekdays"})
-        if not events and not notes and not browse_only:
-            message += (" That doesn't mean nothing matching exists in NYC — "
-                        "the catalog and checks are bounded.")
+        if not events and not notes:
+            message = f"I couldn't find any matching events in the catalog{where}."
         if offer:
             message += " " + offer["question"]
-        elif not events and browse_only:
-            message += " Try another day, or a wider window like “this weekend”."
-        elif not events:
-            message += (" You can ask me to relax a specific requirement — "
-                        "for example “relax the borough requirement” — "
-                        "for date, time, borough, attendance, travel, or setting.")
         return message
 
     @staticmethod

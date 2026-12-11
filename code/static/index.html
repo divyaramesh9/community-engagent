@@ -258,8 +258,8 @@
 
   /* ---------- explore split ---------- */
   #view-chat { display: flex; flex-direction: column; min-height: 0; }
-  .explore { flex: 1; max-width: 1440px; width: 100%; margin: 0 auto; padding: 16px 24px; display: grid;
-             grid-template-columns: minmax(340px, 5fr) minmax(0, 8fr); gap: 16px; min-height: 0; }
+  .explore { flex: 1; max-width: 1680px; width: 100%; margin: 0 auto; padding: 16px 24px; display: grid;
+             grid-template-columns: minmax(340px, 1fr) minmax(0, 2fr); gap: 16px; min-height: 0; }
   .chatcol, .resultscol { min-height: 0; min-width: 0; display: flex; flex-direction: column; }
   .chatcol { background: var(--surface); border: 1.5px solid var(--line-2); border-radius: var(--r-surface); overflow: hidden; }
   .chatbar { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
@@ -551,30 +551,11 @@
   .week .wh { padding: 10px 10px 9px; font: 600 12px/1 var(--sans); color: var(--muted); letter-spacing: .01em; }
   .week .wh.we { color: oklch(0.5 0.12 28); }
   .wk-head { align-items: center; }
-  .wk-head h2 { font: 600 28px/1.1 var(--serif); letter-spacing: -.015em; }
-  /* Heading font experiments for "Your next adventures", switchable in the options panel. */
-  html[data-hfont="fraunces"] .wk-head h2 { font: italic 500 32px/1.05 "Fraunces", var(--serif); font-variation-settings: "SOFT" 100; letter-spacing: -.01em; }
-  html[data-hfont="instrument"] .wk-head h2 { font: italic 400 36px/1 "Instrument Serif", var(--serif); letter-spacing: 0; }
-  html[data-hfont="dancing"] .wk-head h2 { font: 600 36px/1.05 "Dancing Script", cursive; letter-spacing: 0; }
-  html[data-hfont="satisfy"] .wk-head h2 { font: 400 36px/1.05 "Satisfy", cursive; letter-spacing: 0; }
-  html[data-hfont="pacifico"] .wk-head h2 { font: 400 29px/1.2 "Pacifico", cursive; letter-spacing: 0; }
-  html[data-hfont="sacramento"] .wk-head h2 { font: 400 44px/1 "Sacramento", cursive; letter-spacing: 0; }
-  html[data-hfont="kalam"] .wk-head h2 { font: 400 32px/1.1 "Kalam", cursive; letter-spacing: 0; }
-  html[data-hfont="caveat"] .wk-head h2 { font: 700 38px/1 var(--hand); letter-spacing: 0; }
-  html[data-hfont="alexbrush"] .wk-head h2 { font: 400 46px/1.05 "Alex Brush", cursive; letter-spacing: 0; }
-  html[data-hfont="cormorant"] .wk-head h2 { font: italic 500 40px/1.05 "Cormorant Garamond", var(--serif); letter-spacing: 0; }
-  html[data-hfont="playfair"] .wk-head h2 { font: italic 400 34px/1.1 "Playfair Display", var(--serif); letter-spacing: 0; }
-  html[data-hfont="petit"] .wk-head h2 { font: 400 30px/1.25 "Petit Formal Script", cursive; letter-spacing: 0; }
-  html[data-hfont="parisienne"] .wk-head h2 { font: 400 40px/1.1 "Parisienne", cursive; letter-spacing: 0; }
-  html[data-hfont="corinthia"] .wk-head h2 { font: 700 54px/1 "Corinthia", cursive; letter-spacing: 0; }
-  html[data-hfont="birthstone"] .wk-head h2 { font: 400 44px/1.05 "Birthstone", cursive; letter-spacing: 0; }
-  html[data-hfont="ballet"] .wk-head h2 { font: 400 34px/1.2 "Ballet", cursive; letter-spacing: 0; }
-  html[data-hfont="allura"] .wk-head h2 { font: 400 44px/1.05 "Allura", cursive; letter-spacing: 0; }
-  html[data-hfont="alexup"] .wk-head h2 { font: 400 46px/1.05 "Alex Brush", cursive; letter-spacing: 0; }
-  /* Alex Brush with some of its slant taken out; the icon is straightened back. */
-  html[data-hfont="alexup"] .wk-head h2, html[data-hfont="alexup"] .home-rest .sub .sec-head h2 { display: inline-block; transform: skewX(9deg); transform-origin: 0 100%; margin-left: 6px; }
+  .wk-head h2 { font: normal 600 28px/1.1 var(--serif); letter-spacing: -.015em; }
+  /* Adjust the slant on the optional Alex Brush subsection headings. */
+  html[data-hfont="alexup"] .home-rest .sub .sec-head h2 { display: inline-block; transform: skewX(9deg); transform-origin: 0 100%; margin-left: 6px; }
   html[data-hfont="alexup"] .rest-head h2 { margin-left: 0; }
-  html[data-hfont="alexup"] .wk-head h2 .adv-ic, html[data-hfont="alexup"] .home-rest .sub .sec-head h2 .adv-ic { transform: skewX(-9deg); }
+  html[data-hfont="alexup"] .home-rest .sub .sec-head h2 .adv-ic { transform: skewX(-9deg); }
   .adv-ic { display: inline-block; width: 34px; height: 34px; margin-left: 8px; vertical-align: middle; }  /* centred on the lowercase letters */
   .adv-ic svg { width: 100%; height: 100%; overflow: visible; }
   .sub-ic { width: 24px; height: 24px; margin-left: 8px; }
@@ -779,7 +760,7 @@
   html[data-picks="shadow"] .ecard { box-shadow: 0 1px 2px oklch(0.3 0.02 260 / .08), 0 6px 18px -6px oklch(0.3 0.02 260 / .18); }
   html[data-picks="tint"] .ecard { background: oklch(0.97 0.025 var(--h)); }
   /* A big square picture that fills most of the card's height. */
-  .ecard { grid-template-columns: 210px minmax(0, 1fr) minmax(210px, 30%); align-items: start; }
+  .ecard { grid-template-columns: minmax(140px, 20%) minmax(0, 1fr) minmax(210px, 28%); align-items: start; }
   .ecard .thumb { width: 100%; aspect-ratio: 1; }
   html:not([data-picks="sketch"]) .ecard .thumb { overflow: hidden; }
   .mini-art { height: 110px; border-radius: 0; margin-bottom: 6px; }
@@ -809,11 +790,13 @@
 
   .savebtn { position: absolute; top: 14px; right: 14px; z-index: 2; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
              border: 0; background: none; padding: 4px 6px; border-radius: 0; color: var(--t-strong, var(--ink));
-             font: 700 18px/1 var(--hand); transition: transform .15s; }
+             font: 600 14px/1.2 var(--serif); transition: transform .15s; }
   .savebtn:hover { transform: rotate(-4deg) scale(1.06); }
   .savebtn.on svg { animation: pop .35s cubic-bezier(.2,.8,.3,1.5); }
-  .ecard .savebtn { top: 12px; right: calc(30% + 20px); }
-  .ecard h3 { margin-top: 0; padding-right: 84px; }
+  .ecard-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; margin-bottom: 10px; }
+  .ecard-head h3 { margin: 0; }
+  .ecard-head .savebtn { position: static; white-space: nowrap; }
+  .ecard-head .savebtn svg { flex: none; }
   .dcard .savebtn { top: 24px; right: auto; left: calc(56% - 104px); color: #fff; }
   .saved { display: grid; gap: 10px; }
   .saveditem { position: relative; display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 14px; align-items: center;
@@ -1272,6 +1255,27 @@
   .intro-dots i.on { background: oklch(0.58 0.16 var(--dh)) !important; }
   .intro-dots i.past { background: oklch(0.8 0.08 var(--dh)); }
   .intro-own { margin-top: 16px; }
+  .intro-pref-fields { display: grid; gap: 12px; max-width: 460px; margin: 16px auto 0; text-align: left; }
+  .intro-pref-fields label { display: grid; gap: 4px; }
+  .intro-pref-fields input[type="text"] { font: 400 16px/1.3 var(--serif); padding: 8px; }
+  .intro-mode-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 8px; margin-top: 4px; }
+  .intro-mode-options .mode { text-align: center; }
+  .intro-mode-options .mode.on { background: oklch(0.5 0.15 var(--ih)); border-color: oklch(0.5 0.15 var(--ih)); }
+  .intro-pref-fields .range input { min-width: 0; }
+  .intro-pref-fields .range input:focus-visible { outline: 2px solid var(--ink); outline-offset: 5px; }
+  .intro-pref-fields .range output { font: 600 16px/1.2 var(--serif); }
+  .intro-strength { margin: 12px 0 0; padding: 0; border: 0; min-width: 0; text-align: left; }
+  .intro-strength legend { padding: 0; margin-bottom: 4px; font: 500 14px/1.3 var(--serif); }
+  .intro-strength-options { display: inline-grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    border: 1px solid var(--line-2); border-radius: 999px; padding: 2px; background: var(--surface); }
+  .intro-strength-options label { position: relative; display: block; cursor: pointer; }
+  .intro-strength-options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
+  .intro-strength-options span { display: block; border-radius: 999px; padding: 6px 14px;
+    text-align: center; color: var(--ink); font: 600 14px/1.3 var(--serif); }
+  .intro-strength-options input:checked + span { background: oklch(0.5 0.15 var(--ih)); color: #fff; }
+  .intro-strength-options input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
+  .intro-strength:disabled .intro-strength-options { opacity: .5; }
+  .intro-strength:disabled label { cursor: default; }
   .intro-own input { height: 42px; font: 400 16px var(--serif); }
   .intro-own input:focus { border-color: oklch(0.5 0.15 var(--ih)); box-shadow: 0 0 0 3px oklch(0.92 0.05 var(--ih)); }
   .intro-own .btn { height: 42px; padding: 0 18px; }
@@ -1353,7 +1357,6 @@
   }
 
   @media (max-width: 1180px) {
-    .ecard .savebtn { right: 12px; }
     .ecard { grid-template-columns: 120px minmax(0, 1fr); }
     .times { grid-column: 2; padding-left: 0; border-left: 0; border-top: 1px solid var(--line); padding-top: 16px; }
   }
@@ -1397,7 +1400,11 @@
     .savebar { flex-wrap: wrap; justify-content: flex-start; }
     .cal-body { grid-template-columns: minmax(0, 1fr); } .cal-shell { padding: 18px; }
     .saveditem { grid-template-columns: 56px minmax(0, 1fr); } .saved-acts { grid-column: 2; }
-    .ecard .savebtn { right: 12px; } .dcard .savebtn { left: auto; right: 24px; top: calc(46% + 30px); }
+    .dcard .savebtn { left: auto; right: 24px; top: calc(46% + 30px); }
+  }
+  @media (max-width: 480px) {
+    .ecard { grid-template-columns: minmax(0, 1fr); }
+    .ecard .thumb { width: 88px; }
   }
 </style>
 </head>
@@ -1489,6 +1496,7 @@
     </div>
     <div class="cal-foot">
       <button class="textbtn" id="calUndo" title="Take back your last change. You’ll get to check it first.">Undo last change</button>
+      <button class="textbtn" id="calRedo">Redo last undo</button>
       <span id="calGoogle"></span>
       <button class="btn" id="calAsk">Add a busy time</button>
     </div>
@@ -1538,6 +1546,8 @@
           <label class="switch" id="pWhenOnlyWrap"><input type="checkbox" id="pWhenOnly"><span class="track" aria-hidden="true"></span><span>Only show events during this window</span></label>
           <div class="field"><span class="flabel" data-i="people">How you take part</span><div class="seg" id="pAttend" role="radiogroup" aria-label="In person or online"></div></div>
           <label class="switch" id="pAttendOnlyWrap"><input type="checkbox" id="pAttendOnly"><span class="track" aria-hidden="true"></span><span>Only show events with this attendance option</span></label>
+          <div class="field"><span class="flabel" data-i="door">Indoor or outdoor</span><div class="seg" id="pSetting" role="radiogroup" aria-label="Indoor or outdoor"></div></div>
+          <label class="switch" id="pSettingOnlyWrap"><input type="checkbox" id="pSettingOnly"><span class="track" aria-hidden="true"></span><span>Only show events with this setting</span></label>
         </section>
         <section class="pcard ppanel" id="ptTravel" style="--th: 28" data-art="train" role="tabpanel" aria-labelledby="ptTravelTab" inert>
           <div class="pcard-head"><h2>Getting there</h2></div>
@@ -3165,8 +3175,8 @@ function ecard(chat, info) {
   sketchFrame(root, 12, 1.3);
   const body = el('div', {class: 'body'});
   const mode = card.resolved_attendance_mode || card.attendance_mode;
-  body.append(el('h3', {text: card.title || 'Untitled event'}));
-  root.append(saveButton(info));
+  body.append(el('div', {class: 'ecard-head'},
+    el('h3', {text: card.title || 'Untitled event'}), saveButton(info)));
   let format = mode ? (MODE_LABEL[mode] || mode) : 'Attendance unverified';
   if (mode !== 'online') format += card.setting ? ', ' + String(card.setting_label).toLowerCase() : ', setting unverified';
   const place = placeOf(first, card);
@@ -3824,7 +3834,7 @@ function renderPanel(chat, res, recommended, showAll) {
   } else if (res.error) {
     parts.push(el('div', {class: 'panel-empty'}, el('b', {text: 'That search didn’t finish'}), 'Nothing changed. Try again in a moment.'));
   } else if (!day) {
-    parts.push(el('div', {class: 'panel-empty'}, el('b', {text: 'Nothing matched'}), 'Try a different day, borough or topic.'));
+    parts.push(el('div', {class: 'panel-empty'}, el('b', {text: 'Nothing matched'}), 'No matching listings for this search.'));
   }
   if (clashes > 0) parts.push(el('p', {class: 'note', text: clashes + (clashes === 1 ? ' time was' : ' times were') +
     ' left out because ' + (clashes === 1 ? 'it overlaps' : 'they overlap') + ' your Google Calendar.'}));
@@ -3873,6 +3883,14 @@ function closeRelaxation(chat) {
 function renderResponse(chat, res, opts) {
   opts = opts || {};
   res = res && typeof res === 'object' ? res : {message: 'The server returned an unexpected reply.', error: true};
+  if (res.controls?.reset) {
+    chat.el.textContent = '';
+    chat.preview = null; chat.pointer = null; chat.relax = null;
+    chat.lastRes = null; chat.lastInfos = []; chat.dayFilter = null;
+    panelIdle(chat);
+  } else if (res.controls?.calendar_cancelled) {
+    retirePreview(chat, 'Cancelled. Your calendar is unchanged.');
+  }
   const isSearch = Array.isArray(res.events) && (res.events.length > 0 || !!res.applied);
   // Automatic picks: no visible question was asked, so the reply is a quiet note under the welcome.
   const quiet = opts.recommended && isSearch && !res.error && !res.needs_clarification && !res.relaxation && !res.proposal;
@@ -3886,6 +3904,23 @@ function renderResponse(chat, res, opts) {
     if (isSearch) {
       const n = renderPanel(chat, res, quiet);
       if (!quiet) { turn.append(pointerTo(chat, n)); if (chat.id === currentId) revealPanelIfWide(chat); }
+    }
+    if (res.profile_ticket) {
+      const box = el('div', {class:'box'});
+      if (res.message !== res.profile_question) box.append(el('p',{text:res.profile_question}));
+      for (const save of [true,false]) {
+        const button = el('button',{text:save ? 'Save to profile' : 'Keep current preferences'});
+        button.onclick = async () => {
+          box.querySelectorAll('button').forEach(b => b.disabled = true);
+          try {
+            const result = await post('/api/profile-decision',chat.id,{save,ticket:res.profile_ticket});
+            if (result.preferences) prefFill(result.preferences);
+            box.textContent = result.message;
+          } catch (e) { box.textContent = 'Could not confirm this request. Check Profile. ' + e.message; }
+        };
+        box.append(button);
+      }
+      turn.append(box);
     }
     if (res.relaxation) turn.append(relaxationBox(chat, res.relaxation));
     if (res.travel_weather) {
@@ -4112,7 +4147,8 @@ function openCalendarChange(operation, entry) {
   const state = {closeOnCancel: !editing};
   eventCalendar = state;
   $('eventDialogTitle').textContent = {
-    add: 'Add busy time', edit: 'Edit calendar entry', remove: 'Remove calendar entry', undo: 'Undo last change',
+    add: 'Add busy time', edit: 'Edit calendar entry', remove: 'Remove calendar entry',
+    undo: 'Undo last change', redo: 'Redo last undo',
   }[operation];
   const controls = el('form');
   const content = el('div', {}, controls);
@@ -4280,7 +4316,7 @@ async function showPreview(chat, turn, proposal, popup) {
   if (chat) retirePreview(chat, 'Replaced by a newer preview. This one can no longer be confirmed.');
   const previewId = proposal.preview_id;
   const scope = popup ? {scope: 'event'} : {};
-  const chatId = chat?.id;
+  const chatId = chat?.id || (popup ? currentId : null);
   const root = el('div', {class: 'box preview'}, el('p', {class: 'sub', text: 'Getting that ready…'}));
   turn.append(root);
   let p;
@@ -4431,6 +4467,7 @@ async function loadCalendar() {
   }
 }
 $('calUndo').onclick = () => openCalendarChange('undo');
+$('calRedo').onclick = () => openCalendarChange('redo');
 $('openCal2').onclick = () => openCalendar();
 $('calClose').onclick = () => $('calDialog').close();
 $('calDialog').addEventListener('click', event => { if (event.target === $('calDialog')) $('calDialog').close(); });
@@ -4744,11 +4781,13 @@ const TOPICS = [['Parks & green space', 'parks', 'leaf'], ['Community gardens', 
   ['Schools & education', 'education', 'sun'], ['Seniors', 'seniors', 'sun'], ['Housing', 'housing', 'plum'],
   ['Arts & culture', 'arts', 'plum'], ['Youth programs', 'youth programs', 'plum']];
 const BOROUGHS = ['Bronx', 'Brooklyn', 'Manhattan', 'Queens', 'Staten Island'];
-const MODES = [['public transit', 'Transit', 'train'], ['walk', 'Walk', 'walk'], ['bike', 'Bike', 'bike'], ['car', 'Car', 'car']];
+const MODES = [['public transit', 'Public Transit', 'train'], ['walk', 'Walk', 'walk'], ['bike', 'Bike', 'bike'], ['car', 'Car', 'car']];
 const WHEN = [['', 'Any time'], ['weekends', 'Weekends'], ['weekday_evenings', 'Weekday evenings'], ['daytime', 'Daytime']];
 const ATTEND = [['', 'Either'], ['in_person', 'In person'], ['online', 'Online']];
+const SETTINGS = [['', 'Either'], ['indoor', 'Indoors'], ['outdoor', 'Outdoors']];
 const OPTION_LOOK = {when: {'': ['clock', 255], weekends: ['weekend', 150], weekday_evenings: ['moon', 290], daytime: ['sun', 70]},
                      attend: {'': ['either', 255], in_person: ['people', 28], online: ['laptop', 200]},
+                     setting: {'': ['either', 255], indoor: ['door', 28], outdoor: ['tree', 150]},
                      transport: {'public transit': 320, walk: 150, bike: 70, car: 255}};
 const TRIP_MAX = 125;  // slider's last stop means "no limit"
 function interestTone(t) {
@@ -4763,10 +4802,12 @@ function draftFrom(p) {
     only: p.borough_enforcement === 'only', origin: p.origin || '', transport: p.transport_mode || '',
     whenOnly: !!p.availability && p.availability_enforcement !== 'prefer',
     attendOnly: !!p.attendance_mode && p.attendance_enforcement !== 'prefer',
+    settingOnly: p.setting_enforcement === 'only',
     tripOnly: isNum(p.max_travel_minutes) && p.travel_time_enforcement !== 'prefer',
     travel: isNum(p.max_travel_minutes) ? p.max_travel_minutes : null, avoid: p.avoid_calendar_conflicts === true,
     when: WHEN.some(w => w[0] && w[0] === p.availability) ? p.availability : '',
-    attend: ATTEND.some(a => a[0] && a[0] === p.attendance_mode) ? p.attendance_mode : ''};
+    attend: ATTEND.some(a => a[0] && a[0] === p.attendance_mode) ? p.attendance_mode : '',
+    setting: SETTINGS.some(a => a[0] && a[0] === p.setting) ? p.setting : ''};
 }
 function profileDirty() { return !!draft && JSON.stringify(draft) !== JSON.stringify(draftFrom(savedPrefs)); }
 function prefFill(p) {
@@ -4843,7 +4884,7 @@ function renderProfile() {
     };
     return btn;
   }));
-  for (const [box, options, key] of [['pWhen', WHEN, 'when'], ['pAttend', ATTEND, 'attend']]) {
+  for (const [box, options, key] of [['pWhen', WHEN, 'when'], ['pAttend', ATTEND, 'attend'], ['pSetting', SETTINGS, 'setting']]) {
     $(box).replaceChildren(...options.map(([value, label]) => {
       const [ic, hue] = OPTION_LOOK[key][value] || ['clock', 255];
       const btn = el('button', {type: 'button', role: 'radio', class: 'mode' + (draft[key] === value ? ' on' : ''),
@@ -4874,6 +4915,7 @@ function syncTimingLimits() {
   for (const [id, enabled, checked] of [
     ['pWhenOnly', !!draft.when, draft.whenOnly],
     ['pAttendOnly', !!draft.attend, draft.attendOnly],
+    ['pSettingOnly', !!draft.setting, draft.settingOnly],
     ['pTripOnly', draft.travel != null && !!draft.origin.trim(), draft.tripOnly]
   ]) {
     $(id).checked = enabled && checked;
@@ -4888,7 +4930,7 @@ function tripLabel() {
   $('pTrip').disabled = noStart;
   $('pTrip').closest('.field').classList.toggle('off', noStart);
   $('pTripOut').textContent = noStart ? 'Set a starting point first' : v >= TRIP_MAX ? 'No limit' :
-    v + ' min' + (draft && !draft.transport ? ' by transit' : '');
+    v + ' min' + (draft && !draft.transport ? ' by public transit' : '');
   $('pTrip').style.setProperty('--pct', ((v - 10) / (TRIP_MAX - 10) * 100) + '%');
 }
 function updateSaveBar() {
@@ -4909,6 +4951,7 @@ $('pOnly').addEventListener('change', () => { ensureDraft().only = $('pOnly').ch
 $('pWhenOnly').addEventListener('change', () => { ensureDraft().whenOnly = $('pWhenOnly').checked; updateSaveBar(); });
 $('pTripOnly').addEventListener('change', () => { ensureDraft().tripOnly = $('pTripOnly').checked; updateSaveBar(); });
 $('pAttendOnly').addEventListener('change', () => { ensureDraft().attendOnly = $('pAttendOnly').checked; updateSaveBar(); });
+$('pSettingOnly').addEventListener('change', () => { ensureDraft().settingOnly = $('pSettingOnly').checked; updateSaveBar(); });
 $('p_avoid').addEventListener('change', () => { ensureDraft().avoid = $('p_avoid').checked; updateSaveBar(); });
 function addTopic() {
   ensureDraft();
@@ -4980,6 +5023,10 @@ function prefBody(d) {
     updates.attendance_mode = d.attend;
     updates.attendance_enforcement = d.attendOnly ? 'only' : 'prefer';
   } else clears.push('attendance_mode', 'attendance_enforcement');
+  if (d.setting) {
+    updates.setting = d.setting;
+    updates.setting_enforcement = d.settingOnly ? 'only' : 'prefer';
+  } else clears.push('setting', 'setting_enforcement');
   return {updates, clears};
 }
 /** Save, then refresh the suggestions so the person sees what changed. */
@@ -5414,9 +5461,9 @@ function sparkle(from, tone, count) {
 }
 
 /* ================= opening intro ================= */
-// First visit: "Hi neighbor!" → what the site is for → interests → borough → free time → Explore, then a short tour.
+// First visit: set up profile preferences, then open Explore and offer a short tour.
 // Later visits: a short hello that gets out of the way.
-const intro = {interests: [], borough: '', when: '', step: 0};
+const intro = {step: 0};
 function introDone() { try { return localStorage.getItem('cea_intro') === 'done'; } catch (_) { return true; } }
 function showIntro(full) {
   const box = $('intro');
@@ -5432,10 +5479,7 @@ function showIntro(full) {
     setTimeout(() => closeIntro(), REDUCED() ? 0 : 1500);
     return;
   }
-  intro.interests = (savedPrefs.interests || []).slice();
-  intro.borough = savedPrefs.borough || '';
-  intro.when = savedPrefs.availability || '';
-  intro.step = 0;
+  Object.assign(intro, draftFrom(savedPrefs), {step: 0});
   box.onclick = null;
   renderIntro();
 }
@@ -5444,7 +5488,7 @@ function noteUnder(node, color, ms) {
   if (!window.RoughNotation || !node.isConnected) return;
   RoughNotation.annotate(node, {type: 'underline', color, strokeWidth: 3, padding: [0, 4, 2, 4], animationDuration: ms}).show();
 }
-const INTRO_STEPS = 5;
+const INTRO_STEPS = 8;
 function introNav(back, middle, next) {
   return el('div', {class: 'intro-actions'}, back, middle || el('span'), next);
 }
@@ -5454,7 +5498,54 @@ function introDots() {
 }
 function goIntro(step) { intro.step = step; renderIntro(); }
 function introBack(step) { return el('button', {class: 'textbtn', text: 'Back', onclick: () => goIntro(step)}); }
-const INTRO_HUES = [28, 255, 150, 70, 320];  // one accent per slide: red, blue, green, amber, purple
+const INTRO_HUES = [28, 255, 150, 70, 320, 150, 70, 255];
+function introModeOptions(label, options, selected, onChange) {
+  const group = el('div', {class: 'intro-mode-options', role: 'group', 'aria-label': label});
+  for (const [value, text, symbol] of options) {
+    const on = value === selected;
+    const button = el('button', {type: 'button', class: 'mode' + (on ? ' on' : ''),
+      'aria-pressed': String(on)}, icon(symbol), el('span', {text}));
+    button.onclick = () => {
+      onChange(value);
+      for (const option of group.children) {
+        const active = option === button;
+        option.classList.toggle('on', active);
+        option.setAttribute('aria-pressed', String(active));
+      }
+      boing(button);
+    };
+    group.append(button);
+  }
+  return el('div', {}, el('span', {text: label}), group);
+}
+function introStrength(key, available) {
+  const prefer = el('input', {type: 'radio', name: 'intro-strength-' + key, value: 'prefer'});
+  const requireChoice = el('input', {type: 'radio', name: prefer.name, value: 'only'});
+  prefer.onchange = () => { intro[key] = false; };
+  requireChoice.onchange = () => { intro[key] = true; };
+  const label = el('fieldset', {class: 'intro-strength'},
+    el('legend', {text: 'How strict?'}),
+    el('div', {class: 'intro-strength-options'},
+      el('label', {}, prefer, el('span', {text: 'Prefer'})),
+      el('label', {}, requireChoice, el('span', {text: 'Require'}))));
+  const sync = () => {
+    label.disabled = !available();
+    if (label.disabled) intro[key] = false;
+    prefer.checked = !intro[key];
+    requireChoice.checked = !!intro[key];
+  };
+  sync();
+  return {label, sync};
+}
+function introChoice(label, options, key) {
+  const strength = introStrength(key + 'Only', () => !!intro[key]);
+  const choices = options.map(([value, text]) => [value, text, OPTION_LOOK[key][value][0]]);
+  const buttons = introModeOptions(label, choices, intro[key], value => {
+    intro[key] = value;
+    strength.sync();
+  });
+  return el('div', {}, buttons, strength.label);
+}
 function renderIntro() {
   const box = $('intro');
   box.style.setProperty('--ih', INTRO_HUES[intro.step] || 28);
@@ -5514,33 +5605,86 @@ function renderIntro() {
     };
     own.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addOwn(); } });
     next.onclick = () => { addOwn(); goIntro(3); };  // don't lose words typed but not added
-    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 1 of 3'}),
+    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 1 of 6'}),
       el('h2', {class: 'intro-q', id: 'introTitle', text: 'What do you care about?'}),
       grid,
       el('div', {class: 'addtopic intro-own'}, own, el('button', {type: 'button', class: 'btn sm', text: 'Add', onclick: addOwn})),
       introNav(introBack(1), count, next), introDots());
   } else if (intro.step === 3) {
     const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => goIntro(4)});
-    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 2 of 3'}),
+    const strength = introStrength('only', () => !!intro.borough);
+    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 2 of 6'}),
       el('h2', {class: 'intro-q', id: 'introTitle', text: 'Where do you spend time?'}),
-      stagger(el('div', {class: 'boros intro-boros', role: 'radiogroup', 'aria-label': 'Borough'}, ...boroTiles(intro, null, true))),
+      stagger(el('div', {class: 'boros intro-boros', role: 'radiogroup', 'aria-label': 'Borough'}, ...boroTiles(intro, strength.sync, true))), strength.label,
       introNav(introBack(2), null, next), introDots());
-  } else {
-    const done = el('button', {class: 'btn solid big', text: 'Save and show me around', onclick: () => finishIntro(true)});
+  } else if (intro.step === 4) {
+    const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => goIntro(5)});
+    const strength = introStrength('whenOnly', () => !!intro.when);
     const tiles = WHEN.map(([value, label]) => {
       const btn = el('button', {type: 'button', role: 'radio', class: 'boro' + (intro.when === value ? ' on' : ''),
         'aria-checked': String(intro.when === value), text: label});
       btn.onclick = () => {
         intro.when = value;
+        strength.sync();
         for (const t of btn.parentNode.parentNode.querySelectorAll('.boro')) { const on = t === btn; t.classList.toggle('on', on); t.setAttribute('aria-checked', String(on)); }
         boing(btn);
       };
       return sketchFrame(btn, 10, 1.3);
     });
-    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 3 of 3'}),
+    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 3 of 6'}),
       el('h2', {class: 'intro-q', id: 'introTitle', text: 'When are you usually free?'}),
       stagger(el('div', {class: 'boros intro-boros', role: 'radiogroup', 'aria-label': 'When you are free'}, ...tiles)),
-      introNav(introBack(3), null, done), introDots());
+      strength.label, introNav(introBack(3), null, next), introDots());
+  } else if (intro.step === 5 || intro.step === 6) {
+    const attendance = intro.step === 5;
+    const next = el('button', {class: 'btn solid big', text: 'Next', onclick: () => goIntro(intro.step + 1)});
+    card = el('div', {class: 'intro-card wide'},
+      el('p', {class: 'intro-step', text: 'Your picks, ' + (attendance ? '4' : '5') + ' of 6'}),
+      el('h2', {class: 'intro-q', id: 'introTitle',
+        text: attendance ? 'How do you like to take part?' : 'Do you prefer indoor or outdoor events?'}),
+      el('div', {class: 'intro-pref-fields'}, attendance ?
+        introChoice('Attendance', ATTEND, 'attend') : introChoice('Setting', SETTINGS, 'setting')),
+      introNav(introBack(intro.step - 1), null, next), introDots());
+  } else {
+    const done = el('button', {class: 'btn solid big', text: 'Save and show me around'});
+    const origin = el('input', {type: 'text', list: 'stationlist', autocomplete: 'off',
+      placeholder: 'Address or subway station', value: intro.origin});
+    const strength = introStrength('tripOnly', () => intro.travel != null);
+    const minutes = el('input', {type: 'range', id: 'introTrip', min: '10', max: TRIP_MAX, step: '5',
+      'aria-label': 'Travel time in minutes',
+      value: intro.travel == null ? TRIP_MAX : Math.min(TRIP_MAX - 5, Math.max(10, intro.travel))});
+    const output = el('output', {for: 'introTrip'});
+    const syncTravel = () => {
+      output.textContent = intro.travel == null ? 'No limit' : intro.travel + ' min';
+      minutes.setAttribute('aria-valuetext', output.textContent);
+      minutes.style.setProperty('--pct', ((Number(minutes.value) - 10) / (TRIP_MAX - 10) * 100) + '%');
+      strength.sync();
+    };
+    minutes.oninput = () => {
+      const value = Number(minutes.value);
+      intro.travel = value >= TRIP_MAX ? null : value;
+      syncTravel();
+    };
+    syncTravel();
+    origin.oninput = () => { intro.origin = origin.value; };
+    done.onclick = () => {
+      if (intro.travel != null && !intro.origin.trim()) {
+        origin.setCustomValidity('Enter a starting point to use a travel time.');
+        origin.reportValidity();
+        origin.addEventListener('input', () => origin.setCustomValidity(''), {once: true});
+        return;
+      }
+      finishIntro(true);
+    };
+    card = el('div', {class: 'intro-card wide'}, el('p', {class: 'intro-step', text: 'Your picks, 6 of 6'}),
+      el('h2', {class: 'intro-q', id: 'introTitle', text: 'How far do you want to travel?'}),
+      el('div', {class: 'intro-pref-fields'},
+        el('label', {}, 'Usual starting point', origin),
+        introModeOptions('How you get around', MODES, intro.transport || 'public transit',
+          value => { intro.transport = value; }),
+        el('div', {}, el('label', {for: 'introTrip', text: 'Travel time in minutes'}),
+          el('div', {class: 'range'}, minutes, output)), strength.label),
+      introNav(introBack(6), null, done), introDots());
   }
   box.replaceChildren(card);
 }
@@ -5635,8 +5779,7 @@ document.addEventListener('keydown', event => {
 async function finishIntro(save) {
   try { localStorage.setItem('cea_intro', 'done'); } catch (_) {}
   if (save) {
-    const d = Object.assign(draftFrom(savedPrefs), {interests: intro.interests, borough: intro.borough, when: intro.when});
-    if (!intro.borough) d.only = false;
+    const {step, ...d} = intro;
     const changed = JSON.stringify(d) !== JSON.stringify(draftFrom(savedPrefs));
     closeIntro(true);
     if (changed) {

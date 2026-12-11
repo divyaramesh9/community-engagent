@@ -82,11 +82,26 @@ def _proposal(db, user, action, entry_id, changes):
     return dict(action=action, entry_id=entry_id, before=before, after=after, changes=changes)
 
 
-def preview(store, action, entry_id=None, **changes):
+def _history_tip(db, user):
+    row = db.execute("SELECT id, mutation FROM calendar_history WHERE user_id=? "
+                     "ORDER BY id DESC LIMIT 1", (user,)).fetchone()
+    return dict(json.loads(row[1]), revision=row[0]) if row else None
+
+
+def _check_history(db, user, history):
+    latest = _history_tip(db, user)
+    if latest is None or latest["revision"] != history["revision"]:
+        raise PermissionError("Calendar history changed. Prepare a new preview.")
+
+
+def preview(store, action, entry_id=None, *, history=None, **changes):
     """Persist the exact proposal. The authenticated UI renders before and after."""
     with store._connect() as db:
         db.execute("BEGIN IMMEDIATE")
         mutation = _proposal(db, store._profile_id, action, entry_id, changes)
+        if history is not None:
+            _check_history(db, store._profile_id, history)
+            mutation["history"] = history
         ref = secrets.token_urlsafe(32)
         now = time.time()
         db.execute("DELETE FROM calendar_proposals WHERE expires <= ?", (now,))
@@ -143,6 +158,10 @@ def apply(store, token, action, entry_id=None, **changes):
         if (action, entry_id, changes) != (approved["action"], approved["entry_id"], approved["changes"]):
             raise PermissionError("Mutation differs from preview")
         mutation = _proposal(db, user, action, entry_id, changes)
+        history = approved.get("history")
+        if history is not None:
+            _check_history(db, user, history)
+            mutation["history"] = history
         if mutation != approved:
             raise PermissionError("Entry changed since preview")
         values = dict(mutation["after"] or {}, user_id=user, entry_id=entry_id)
@@ -160,7 +179,7 @@ def apply(store, token, action, entry_id=None, **changes):
         db.execute("DELETE FROM calendar_proposals WHERE preview_id=?", (row[0],))
         # The committed mutation is recorded with its final entry ID so a
         # later conversational undo can construct the exact inverse change.
-        # Undo commits are recorded too, so repeated undos walk the stack.
+        # A confirmed undo can be redone until another change is committed.
         record = dict(mutation, entry_id=entry_id)
         db.execute("INSERT INTO calendar_history(user_id, mutation, committed_at) "
                    "VALUES (?, ?, ?)", (user, json.dumps(record, sort_keys=True), time.time()))
@@ -170,11 +189,7 @@ def apply(store, token, action, entry_id=None, **changes):
 def last_committed_change(store):
     """The most recent committed calendar mutation, or None when there is none."""
     with store._connect() as db:
-        row = db.execute("SELECT mutation FROM calendar_history WHERE user_id=? "
-                         "ORDER BY id DESC LIMIT 1", (store._profile_id,)).fetchone()
-    if not row:
-        return None
-    try:
-        return json.loads(row[0])
-    except ValueError:
-        return None
+        try:
+            return _history_tip(db, store._profile_id)
+        except ValueError:
+            return None

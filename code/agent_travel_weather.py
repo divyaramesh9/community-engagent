@@ -86,7 +86,7 @@ class TravelWeatherWorkflow:
                 trace=trace, needs_clarification=True)
         return self._execute_travel_weather(session, occurrence, request, trace)
 
-    def _pending_event_fact_response(self, session, pending, text, trace):
+    def _pending_event_fact_response(self, session, pending, text, trace, *, fact=None):
         """Answer a short factual interruption without losing pending state."""
         event_id = pending.get("event_id")
         if event_id is None:
@@ -95,14 +95,14 @@ class TravelWeatherWorkflow:
         questionish = bool(re.match(
             r"^(?:wait[, ]+)?(?:what|what's|whats|when|when's|where|where's|how)\b",
             lower) or text.rstrip().endswith("?"))
-        if not questionish:
+        if fact is None and not questionish:
             return None
         occurrence = next((item for item in session.last_occurrences
                            if item.get("event_id") == event_id), None)
         if occurrence is None:
             return None
         facts = []
-        if re.search(r"\b(?:what time|when|start|starts|starting)\b", lower):
+        if fact == "start" or (fact is None and re.search(r"\b(?:what time|when|start|starts|starting)\b", lower)):
             when = (_readable_date(occurrence.get("start_date"))
                     if occurrence.get("start_date") else "date unknown")
             if occurrence.get("start_time"):
@@ -110,11 +110,11 @@ class TravelWeatherWorkflow:
             if occurrence.get("end_time"):
                 when += ", ending at " + occurrence["end_time"]
             facts.append(f"The published start is {when}.")
-        if re.search(r"\b(?:where|location|venue|address)\b", lower):
+        if fact == "location" or (fact is None and re.search(r"\b(?:where|location|venue|address)\b", lower)):
             facts.append("The published location is "
                          + (occurrence.get("display_location")
                             or "not published") + ".")
-        if re.search(r"\b(?:how long|duration|last)\b", lower):
+        if fact == "duration" or (fact is None and re.search(r"\b(?:how long|duration|last)\b", lower)):
             if occurrence.get("start_time") and occurrence.get("end_time"):
                 facts.append("The published time window is "
                              + occurrence["start_time"] + "–" + occurrence["end_time"] + ".")
@@ -138,23 +138,27 @@ class TravelWeatherWorkflow:
         return self._reply(" ".join(facts) + " " + resume,
                            trace=trace, needs_clarification=True)
 
-    def _answer_pending_travel_weather(self, session, text, trace):
+    def _answer_pending_travel_weather(self, session, text, trace, *, answer=None):
         pending = session.pending_travel_weather
         if pending is None:
             return None
         trace["workflow"] = "travel_weather"
         lower = " ".join(text.casefold().split())
-        if re.fullmatch(r"(?:cancel|never mind|stop)[.!]?", lower):
+        if answer is None and re.fullmatch(r"(?:cancel|never mind|stop)[.!]?", lower):
             session.pending_travel_weather = None
             return self._reply("Cancelled. No travel or weather check was made.",
                                trace=trace)
 
-        interruption = self._pending_event_fact_response(session, pending, text, trace)
-        if interruption is not None:
-            return interruption
+        if answer is None or "event_fact" in answer:
+            interruption = self._pending_event_fact_response(
+                session, pending, text, trace, fact=(answer or {}).get("event_fact"))
+            if interruption is not None or answer is not None:
+                return interruption
 
         state = pending.get("state")
         if state == "choose_occurrence":
+            if answer is not None and "target" not in answer:
+                return None
             pool = self._pending_occurrence_pool(session, pending)
             occurrence, matches = self._resolve_occurrence(
                 session, {"target": text}, candidates=pool)
@@ -179,7 +183,11 @@ class TravelWeatherWorkflow:
             return self._prepare_travel_weather(session, request, text, trace)
 
         if state == "attendance":
-            if re.search(r"\bin person\b|\bon[- ]site\b|\bphysical(?:ly)?\b", lower):
+            if answer is not None:
+                attendance = answer.get("attendance")
+                if attendance is None:
+                    return None
+            elif re.search(r"\bin person\b|\bon[- ]site\b|\bphysical(?:ly)?\b", lower):
                 attendance = "in_person"
             elif re.search(r"\bremote(?:ly)?\b|\bonline\b|\bvirtual(?:ly)?\b", lower):
                 attendance = "remote"
@@ -198,11 +206,12 @@ class TravelWeatherWorkflow:
             return self._execute_travel_weather(session, occurrence, request, trace)
 
         if state == "need_destination":
-            value = re.sub(r"^(?:use|destination is|the destination is)\s+", "",
+            value = (answer or {}).get("destination") if answer is not None else re.sub(r"^(?:use|destination is|the destination is)\s+", "",
                            text.strip(" ,.;?"), flags=re.I)
             question_like = bool(re.match(
                 r"^(?:how|what|what's|whats|when|can|could|would|is|will|do|does)\b", lower))
-            if not value or question_like or re.search(r"\b(?:unknown|not sure|no idea)\b", lower):
+            if not value or (answer is None and (
+                    question_like or re.search(r"\b(?:unknown|not sure|no idea)\b", lower))):
                 return self._reply(
                     "I still need a sufficiently specific venue or street "
                     "address for the physical event location, or say cancel.",
@@ -224,7 +233,11 @@ class TravelWeatherWorkflow:
 
         if state == "travel_inputs":
             request = dict(pending.get("request") or {})
-            extracted = self._extract_travel_inputs(text)
+            extracted = (self._extract_travel_inputs(text) if answer is None else
+                         {key: answer[key] for key in ("origin", "method", "departure_time")
+                          if key in answer})
+            if answer is not None and not extracted:
+                return None
             for key, value in extracted.items():
                 request[key] = value
             occurrence = next((item for item in session.last_occurrences

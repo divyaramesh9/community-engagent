@@ -193,9 +193,45 @@ KEYWORD_FRAMING_WORDS = {
 }
 
 
+ANIMAL_TOPIC = re.compile(r"\b(?:animals?|pets?|wildlife|horses?|equine|cats?|dogs?)\b", re.I)
+HOUSING_OUTREACH = re.compile(r"\b(?:unhoused|homeless(?:ness)?)\b", re.I)
+
+
 def keyword_query_terms(query):
     """Use topic terms as keyword evidence, excluding search framing words."""
     return set(topic_words(query)) - STOP_WORDS - KEYWORD_FRAMING_WORDS
+
+
+def keyword_query_groups(query):
+    """Keep related words together and split coordinated alternatives."""
+    groups = []
+    for part in re.split(r"[,;/]|\b(?:and|or|including|such as)\b", query, flags=re.I):
+        group = tuple(dict.fromkeys(
+            term for term in topic_words(part)
+            if term not in STOP_WORDS and term not in KEYWORD_FRAMING_WORDS
+        ))
+        if group:
+            groups.append(group)
+    return groups
+
+
+def keyword_evidence(groups, tokens):
+    """Score complete short phrases or corroborating words in longer phrases."""
+    vocabulary = set(tokens)
+    best = 0.0
+    for group in groups:
+        hits = vocabulary.intersection(group)
+        if len(hits) < min(2, len(group)):
+            continue
+        strength = len(hits) / len(group)
+        if len(group) > 1:
+            # Reward proximity without requiring exact wording or word order.
+            width = len(group) + 2
+            if any(len(hits.intersection(tokens[i:i + width])) == len(hits)
+                   for i, token in enumerate(tokens) if token in hits):
+                strength += 0.5
+        best = max(best, strength)
+    return best
 
 
 def words(value):
@@ -204,6 +240,23 @@ def words(value):
 
 def phrase(value):
     return " ".join(words(value))
+
+
+def catalog_title_match(db, text, *, exact=False):
+    """Find a whole catalog title; partial references must be distinctive."""
+    normalized = phrase(text)
+    if not normalized:
+        return None
+    best = None
+    for (title,) in db.execute("SELECT DISTINCT title FROM events"):
+        candidate = phrase(title)
+        if normalized == candidate:
+            return candidate
+        if (not exact and len(candidate.split()) >= 3
+                and contains_phrase(normalized, candidate)
+                and (best is None or len(candidate) > len(best))):
+            best = candidate
+    return best
 
 
 def contains_phrase(text, value):
@@ -351,10 +404,9 @@ def static_fields_match(event, filters, unknown):
     return True
 
 
-def rank_score(terms, event):
-    title = set(topic_words(event["title"]))
-    description = set(topic_words(event["description"]))
-    return sum(2 * (term in title) + (term in description) for term in terms)
+def rank_score(groups, event):
+    return (2 * keyword_evidence(groups, topic_words(event["title"]))
+            + keyword_evidence(groups, topic_words(event["description"])))
 
 
 class LexicalRanker:
@@ -368,8 +420,8 @@ class LexicalRanker:
             return []
         if not query.strip():
             return [dict(event, score=0.0) for event in events[:limit]]
-        terms = keyword_query_terms(query)
-        scored = [dict(event, score=float(rank_score(terms, event)))
+        groups = keyword_query_groups(query)
+        scored = [dict(event, score=rank_score(groups, event))
                   for event in events]
         return [event for event in sorted(scored, key=lambda item: -item["score"])
                 if event["score"] > 0][:limit]
@@ -449,6 +501,7 @@ _BOROUGH_NAMES = {"the bronx": "Bronx", "bronx": "Bronx", "brooklyn": "Brooklyn"
 SOFT_BOROUGH_BOOST = 0.35
 SOFT_AVAILABILITY_BOOST = 0.20
 SOFT_ATTENDANCE_BOOST = 0.20
+SOFT_SETTING_BOOST = 0.20
 SOFT_TRAVEL_BOOST = 0.20
 LIKED_ORGANIZER_BOOST = 0.2
 LIKED_TYPE_BOOST = 0.1
@@ -466,6 +519,31 @@ def soft_borough_of(query, filters):
     if not match or filters.boroughs:
         return query, None
     return query[:match.start()], _BOROUGH_NAMES[match.group(1).casefold()]
+
+
+def online_ranking_query(query):
+    """Remove access logistics that the online attendance filter already handles."""
+    original = phrase(query)
+    query = re.sub(
+        r"\s+(?:(?:that )?(?:i|we) can (?:join|attend|do) )?"
+        r"(?:from home|remotely|virtually)[.!?]*$",
+        "", query.strip(), flags=re.I,
+    )
+    if re.fullmatch(
+        r"(?:any |all )?(?:online|virtual|remote)(?: (?:civic and community )?"
+        r"(?:events?|activit(?:y|ies)|opportunit(?:y|ies)|options?))?|"
+        r"(?:any )?(?:events|activities|opportunities|options) (?:online|virtual|remote)|"
+        r"anything(?: i can (?:join|do|attend))? (?:online|virtual|remote|from home|remotely|virtually)|"
+        r"what can i (?:join|do|attend) (?:without leaving home|from home|online|remotely|virtually)",
+        original,
+    ):
+        return BROWSE_ALL_QUERY
+    volunteer_format = re.fullmatch(
+        r"(?:online|remote|virtual)\s+(volunteer\w*(?:\s+\w+)*)", query, re.I
+    )
+    if volunteer_format and broad_volunteer_query(volunteer_format[1], EventFilters()):
+        return volunteer_format[1]
+    return query
 
 
 def broad_volunteer_query(query, filters):
@@ -527,6 +605,7 @@ def search_events(
     ranker: Callable[[str, list[dict], int], list[dict]] | None = None,
     preferred_availability: str | None = None,
     preferred_attendance_mode: str | None = None,
+    preferred_setting: str | None = None,
     preferred_travel_minutes: float | None = None,
 ) -> SearchResult:
     """Apply local filters, rank candidates, and verify shortlisted shifts.
@@ -551,6 +630,10 @@ def search_events(
     stage("catalog_filters")
     _validate_search_inputs(filters, limit)
     query, soft_borough = soft_borough_of(query, filters)
+    if filters.attendance_mode == "online":
+        query = online_ranking_query(query)
+    if phrase(query) == BROWSE_ALL_QUERY:
+        query = ""
     # Browse eligible volunteer series without requiring the generic topic
     # to clear the same semantic threshold as a specific activity.
     volunteer_only = broad_volunteer_query(query, filters)
@@ -631,6 +714,12 @@ def search_events(
             marks = ",".join("?" * len(dismissed))
             hidden = {event_signature(row["title"], row["organizer"]) for row in db.execute(
                 f"SELECT title, organizer FROM events WHERE event_id IN ({marks})", dismissed)}
+        # Resolve exact titles across the catalog before applying filters,
+        # so a filtered-out listing cannot be replaced by vaguely related ones.
+        title_match = catalog_title_match(db, query, exact=True)
+        # Attendance metadata already enforces the leading format qualifier.
+        if not title_match and filters.attendance_mode == "online":
+            query = re.sub(r"^(?:online|virtual|remote)\s+(?=\S)", "", query, flags=re.I)
         has_enrichment = db.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_enrichment'"
         ).fetchone()
@@ -648,6 +737,8 @@ def search_events(
         published_locations = {}
         for row in rows:
             event = dict(row)
+            if title_match and phrase(event["title"]) != title_match:
+                continue
             signature = event.pop("fingerprint", None)
             metadata = event.pop("metadata_json", None)
             if filters.weekdays and date.fromisoformat(event["start_date"]).weekday() not in filters.weekdays:
@@ -724,16 +815,24 @@ def search_events(
                 event["start_date"], event["start_time"] or "99:99", event["event_id"]
             ))
             def rank_one(text):
+                eligible = pool
+                if ANIMAL_TOPIC.search(text) and not HOUSING_OUTREACH.search(text):
+                    eligible = [event for event in pool
+                                if not HOUSING_OUTREACH.search(event.get("title") or "")
+                                or ANIMAL_TOPIC.search(event.get("title") or "")]
+
                 if ranker is not None:
                     rank_candidates = getattr(ranker, "rank_candidates", ranker)
-                    return rank_candidates(text, pool, len(pool))
-                terms = keyword_query_terms(text)
-                scored = [dict(event, score=rank_score(terms, event)) for event in pool]
+                    return rank_candidates(text, eligible, len(eligible))
+                groups = keyword_query_groups(text)
+                scored = [dict(event, score=rank_score(groups, event)) for event in eligible]
                 return sorted(
                     (event for event in scored if not text.strip() or event["score"] > 0),
                     key=lambda event: -event["score"],
                 )
 
+            if title_match:
+                return [dict(event, score=1.0) for event in pool]
             topics = split_topic_list(query)
             if len(topics) > 1:
                 # A comma/"or" topic list is an OR condition: rank each topic
@@ -880,6 +979,8 @@ def search_events(
             if (preferred_attendance_mode
                     and event.get("resolved_attendance_mode") in {preferred_attendance_mode, "hybrid"}):
                 value += SOFT_ATTENDANCE_BOOST
+            if preferred_setting and event.get("setting") == preferred_setting:
+                value += SOFT_SETTING_BOOST
             if (event.get("organizer") or "").casefold() in liked_organizers:
                 value += LIKED_ORGANIZER_BOOST
             elif (event.get("event_type") or "").casefold() in liked_types:

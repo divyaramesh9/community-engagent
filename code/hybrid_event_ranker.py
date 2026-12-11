@@ -15,7 +15,8 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
-from event_retrieval import keyword_query_terms, phrase, topic_words, words
+from event_retrieval import (keyword_evidence, keyword_query_groups, keyword_query_terms,
+                             phrase, topic_words)
 
 DEFAULT_MIN_RELEVANCE = -5.0
 RERANK_SHORTLIST_SIZE = 24
@@ -159,28 +160,46 @@ class HybridRanker:
         )
         unique_documents = tuple(dict.fromkeys(documents))
         vectors = self._embed_documents(unique_documents)
-        query_vector = self.encoder.embed([topic])[0]
-        semantic = np.array([vectors[document] @ query_vector for document in documents])
-        lexical = (
-            2 * bm25([topic_words(e["title"]) for e in events], topic)
-            + bm25([topic_words(e["description"]) for e in events], topic)
-            + bm25([topic_words(e.get("organizer")) for e in events], topic)
-        )
+        groups = keyword_query_groups(topic)
+        # The full topic provides context. Encode alternative phrases together
+        # so one relevant alternative can survive a broad rewrite.
+        compound = [group for group in groups if len(group) > 1]
+        # A bare word alongside a phrase may inherit its qualifier. Keep it
+        # in the full query without treating it as an independent match.
+        evidence_groups = compound or groups
+        alternatives = [" ".join(group) for group in evidence_groups[:8]] if len(groups) > 1 else []
+        query_texts = [topic, *alternatives]
+        query_embeddings = self._embed_documents(query_texts)
+        query_vectors = np.stack([query_embeddings[text] for text in query_texts])
+        similarities = np.stack([vectors[document] for document in documents]) @ query_vectors.T
+        semantic = similarities[:, 0]
+        if alternatives:
+            semantic = np.maximum(semantic, 0.25 * semantic
+                                  + 0.75 * similarities[:, 1:].max(axis=1))
+        titles = [topic_words(event["title"]) for event in events]
+        descriptions = [topic_words(event["description"]) for event in events]
+        title_evidence = np.array([keyword_evidence(evidence_groups, tokens) for tokens in titles])
+        detail_evidence = np.array([keyword_evidence(evidence_groups, tokens) for tokens in descriptions])
+        lexical = (2 * bm25(titles, topic) + bm25(descriptions, topic))
+        lexical *= 2 * title_evidence + detail_evidence
+
         keys = [series_key(e) for e in events]
         series = defaultdict(list)
         for key, event in zip(keys, events):
             series[key].append(event)
+
+        # An isolated word from a phrase gives no keyword corroboration.
+        # Purely semantic matches must clear the existing higher cutoff.
+        title_match_floor = 1.0 if len(groups) == 1 and len(groups[0]) == 1 else 1.5
+        eligible = ((title_evidence >= title_match_floor)
+                    | ((lexical > 0) & (semantic >= 0.35))
+                    | (semantic >= 0.50))
         fused = Counter()
         representatives = {}
-        # Normalized embeddings make this a cosine similarity cutoff.
-        semantic_floor = 0.35
-        signals = ((lexical, 0.0, 0.4), (semantic, semantic_floor, 0.6))
-        if self.reranker is not None:
-            signals = ((lexical, -np.inf, 1.0), (semantic, -np.inf, 1.0))
-        for scores, minimum, weight in signals:
+        for scores, weight in ((lexical, 0.4), (semantic, 0.6)):
             seen = set()
             for index in np.argsort(-scores, kind="stable"):
-                if not isfinite(scores[index]) or scores[index] <= minimum:
+                if not eligible[index] or not isfinite(scores[index]) or scores[index] <= 0:
                     continue
                 key = keys[index]
                 if key not in seen:
@@ -190,6 +209,11 @@ class HybridRanker:
                 if len(seen) == 50:
                     break
 
+        # Check the strength of the evidence on the fused shortlist using the
+        # existing embeddings. The default path makes no second model call.
+        for key, i in representatives.items():
+            fused[key] *= (0.5 + max(0.0, semantic[i])
+                           + 0.4 * title_evidence[i] + 0.2 * detail_evidence[i])
         ordered_keys = sorted(fused, key=lambda key: (-fused[key], representatives[key]))
         if self.reranker is None:
             results = [

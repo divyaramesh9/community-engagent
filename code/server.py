@@ -196,7 +196,8 @@ def main():
                         help="skip live publisher verification (fixture catalogs only)")
     parser.add_argument("--ranker", choices=["auto", "lexical", "rerank"], default="auto",
                         help="auto combines keyword and embedding ranks; rerank also uses the cross encoder")
-    parser.add_argument("--interpreter", choices=["rule", "gemini"], default=None)
+    parser.add_argument("--interpreter", choices=["rule", "gemini"], default=None,
+                        help="Gemini for normal chat; rule selects the explicit offline demo")
     parser.add_argument(
         "--simulate-provider-outage", choices=["travel", "weather", "both"],
         help="explicit offline demo mode: make selected provider checks fail")
@@ -210,9 +211,9 @@ def main():
         from interpreter import RuleInterpreter
         interpreter = RuleInterpreter(None)
     elif args.interpreter == "gemini":
-        from interpreter import GeminiInterpreter, RuleInterpreter
+        from interpreter import GeminiInterpreter
         try:
-            interpreter = GeminiInterpreter(fallback=RuleInterpreter(None))
+            interpreter = GeminiInterpreter()
         except ValueError as error:
             parser.error(str(error))
     else:
@@ -255,7 +256,8 @@ def main():
         "catalog_migration": catalog_migration,
         "ranker": ranker_name,
         "interpreter": "gemini" if isinstance(
-            agent.interpreter, interp_mod.GeminiInterpreter) else "rule fallback",
+            agent.interpreter, interp_mod.GeminiInterpreter) else
+            "rule (offline)" if agent.offline_rules else "unavailable",
         "models": getattr(agent.interpreter, "models", None),
         "verify": not args.no_verify,
         "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
@@ -561,7 +563,7 @@ def main():
             if path == "/api/calendar/propose_form":
                 operation = body.get("operation")
                 entry_id = body.get("entry_id")
-                if operation not in ("add", "edit", "remove", "undo"):
+                if operation not in ("add", "edit", "remove", "undo", "redo"):
                     return self._send(400, {"error": "Unknown calendar action."})
                 if operation in ("edit", "remove"):
                     if type(entry_id) is not int or not 0 < entry_id < 2**63:
@@ -626,6 +628,17 @@ def main():
             if session is None:
                 return self._send(404, {"error": "unknown chat"})
 
+            if path == "/api/profile-decision":
+                pending = session.pending_preference or {}
+                if (not pending.get("ticket") or pending["ticket"] != body.get("ticket")
+                        or pending.get("state") != "confirm_save"):
+                    return self._send(409, {"error": "This request expired. Check Profile."})
+                session.pending_preference = None
+                if body.get("save") is not True:
+                    return self._send(200, {"message": "Profile unchanged."})
+                return self._send(200, agent._save_preferences(
+                    pending["updates"], pending["clears"], {}, additive_interests=pending["additive"]))
+
             if path == "/api/chat":
                 try:
                     response = defer_display_details(
@@ -642,6 +655,11 @@ def main():
                     meta["title"] = first_message[:42] + ("…" if len(first_message) > 42 else "")
                     meta["titled"] = True
                     response["chat_title"] = meta["title"]
+                pending = session.pending_preference or {}
+                if pending.get("state") == "confirm_save" and response.get("needs_clarification"):
+                    import uuid
+                    response["profile_ticket"] = pending.setdefault("ticket", uuid.uuid4().hex)
+                    response["profile_question"] = pending["question"]
                 remember_shown(record, response)
                 return self._send(200, response)
 
@@ -736,6 +754,11 @@ def main():
                     return self._send(400, {"error":
                         str(error) + "; request a fresh preview"})
                 session.pending_preview = None
+                owner = record["chats"].get(chat_id) if body.get("chat_id") else None
+                if owner is not None:
+                    owner.recent_calendar_id = (None if result["status"] == "removed"
+                                                else result["entry_id"])
+                    owner.pending_calendar = None
                 return self._send(200, dict(result, entries=local_entries(store)))
 
             return self._send(404, {"error": "not found"})

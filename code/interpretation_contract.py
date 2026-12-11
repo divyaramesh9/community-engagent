@@ -142,7 +142,7 @@ def validate_preference_updates(raw):
         elif key == "borough":
             out[key] = _canonical_borough(value)
         elif key in {"borough_enforcement", "availability_enforcement",
-                     "travel_time_enforcement", "attendance_enforcement"}:
+                     "travel_time_enforcement", "attendance_enforcement", "setting_enforcement"}:
             _require(isinstance(value, str) and value in {"prefer", "only"},
                      f"{key} must be prefer or only")
             out[key] = value
@@ -163,6 +163,9 @@ def validate_preference_updates(raw):
             _require(value in {"in_person", "online"},
                      "attendance_mode must be in_person or online")
             out[key] = value
+        elif key == "setting":
+            _require(isinstance(value, str) and value in SETTINGS, "setting must be indoor or outdoor")
+            out[key] = value
         elif key == "availability":
             _require(value in AVAILABILITY_FILTERS,
                      "availability must be weekends, weekday_evenings, or daytime")
@@ -172,6 +175,7 @@ def validate_preference_updates(raw):
         ("availability_enforcement", "availability"),
         ("travel_time_enforcement", "max_travel_minutes"),
         ("attendance_enforcement", "attendance_mode"),
+        ("setting_enforcement", "setting"),
     ):
         if mode in out:
             _require(preference in out, f"{mode} requires a {preference} update")
@@ -294,6 +298,57 @@ def _valid_heading(value):
     return text[0].upper() + text[1:]
 
 
+def _validate_control(raw):
+    _require(isinstance(raw, dict), "control must be an object")
+    op = raw.get("operation")
+    _require(isinstance(op, str), "control operation must be a string")
+    fields = {
+        "reset_conversation": set(), "undo_calendar": set(), "redo_calendar": set(),
+        "confirm_calendar": set(), "cancel": {"workflow"}, "set_tone": {"tone"},
+        "select_event": {"target"},
+        "continue_calendar": {"target", "end_time", "duration_minutes"},
+        "continue_travel_weather": {"target", "origin", "method", "departure_time",
+                                    "attendance", "destination", "event_fact"},
+        "continue_preference": {"enforcement"},
+    }
+    _require(op in fields and not (set(raw) - fields[op] - {"operation"}),
+             "unsupported control operation or fields")
+    out = {"operation": op}
+    choices = {
+        "workflow": {"calendar", "travel_weather", "preferences", "relaxation", "search", "all"},
+        "tone": {"neutral", "concise", "friendly", "formal"},
+        "attendance": {"in_person", "remote"},
+        "enforcement": {"prefer", "only"},
+        "event_fact": {"start", "location", "duration"},
+    }
+    for key in fields[op] & raw.keys():
+        value = raw[key]
+        if key == "duration_minutes":
+            _require(type(value) in (int, float) and 0 < value <= 1440,
+                     "calendar duration must be more than zero and at most one day")
+        elif key == "end_time":
+            value = _valid_time(value, "calendar end time")
+        elif key == "method":
+            _require(isinstance(value, str), "travel method must be a string")
+            value = normalize_transport(value)
+            _require(value is not None, "unsupported travel method")
+        else:
+            value = _optional_str(value, key)
+            _require(bool(value) and len(value) <= 512, f"{key} must be a short string")
+            if key in choices:
+                _require(value in choices[key], f"unsupported {key}")
+        out[key] = value
+    _require(op != "set_tone" or "tone" in out, "set_tone requires a tone")
+    _require(op != "select_event" or "target" in out, "select_event requires a target")
+    if op == "continue_calendar":
+        _require(len(out) == 2, "continue_calendar requires one answer")
+    if op == "continue_travel_weather":
+        _require(len(out) > 1, "continue_travel_weather requires an answer")
+        for key in ("target", "attendance", "destination", "event_fact"):
+            _require(key not in out or len(out) == 2, f"{key} must be the only answer")
+    return out
+
+
 def validate_interpretation(raw):
     """Validate and normalize the interpreter's structured output.
 
@@ -305,11 +360,17 @@ def validate_interpretation(raw):
     allowed = {"action", "reset", "query", "filter_updates", "remove_filters",
                "travel", "relaxation", "clarify", "message", "soft",
                "preference_updates", "preference_clears", "calendar", "feedback",
-               "travel_weather", "tasks", "heading"}
+               "travel_weather", "tasks", "heading", "control", "interest_mode"}
     _require(not (set(raw) - allowed), "interpretation has unsupported fields")
     action = raw.get("action")
-    _require(action in {"search", "clarify", "message", "preferences", "calendar", "feedback", "travel_weather", "multi"},
-             "action must be search, clarify, message, preferences, calendar, feedback, travel_weather, or multi")
+    _require(isinstance(action, str) and action in {
+        "search", "clarify", "message", "preferences", "calendar", "feedback",
+        "travel_weather", "multi", "control"},
+             "unsupported action")
+    if action == "control":
+        _require(set(raw) == {"action", "control"}, "control actions take only a control object")
+        return {"action": "control", "control": _validate_control(raw.get("control"))}
+    _require("control" not in raw, "control field requires action=control")
     if action == "multi":
         raw_tasks = raw.get("tasks")
         _require(isinstance(raw_tasks, (list, tuple)) and 2 <= len(raw_tasks) <= 3,
@@ -319,7 +380,7 @@ def validate_interpretation(raw):
                  "multi tasks must be non-nested objects")
         tasks = [validate_interpretation(task) for task in raw_tasks]
         actions = [task["action"] for task in tasks]
-        _require("multi" not in actions, "multi tasks cannot be nested")
+        _require(not ({"multi", "control"} & set(actions)), "multi cannot contain multi or control tasks")
         _require(len(actions) == len(set(actions)),
                  "multi may contain at most one task of each action type")
         return {"action": "multi", "tasks": tasks, "reset": False,
@@ -336,8 +397,13 @@ def validate_interpretation(raw):
            "filter_updates": {}, "remove_filters": set(), "travel": {},
            "relaxation": raw.get("relaxation"), "soft": [],
            "heading": _valid_heading(raw.get("heading"))}
-    _require(out["relaxation"] in {None, "accept", "decline"},
+    relaxation = out["relaxation"]
+    _require(relaxation is None or (isinstance(relaxation, str) and relaxation in {"accept", "decline"}),
              "relaxation must be accept or decline")
+    if relaxation == "accept":
+        _require(action == "search", "accepting a relaxation requires action=search")
+    elif relaxation == "decline":
+        _require(action in {"search", "message"}, "declining a relaxation requires search or message")
     if action == "clarify":
         _require(out["clarify"], "clarify action requires a clarification question")
     if action == "message":
@@ -395,6 +461,11 @@ def validate_interpretation(raw):
              and all(isinstance(key, str) for key in clears),
              "preference_clears must be an array of keys")
     out["preference_updates"] = validate_preference_updates(updates)
+    interest_mode = raw.get("interest_mode", "append")
+    _require(isinstance(interest_mode, str) and interest_mode in {"append", "replace"},
+             "interest_mode must be append or replace")
+    if action == "preferences":
+        out["interest_mode"] = interest_mode
     out["preference_clears"] = list(dict.fromkeys(clears))
     for key in out["preference_clears"]:
         _require(key in PREFERENCE_KEYS, f"cannot clear unsupported preference: {key}")
@@ -449,6 +520,8 @@ def preference_defaults(prefs):
     if (prefs.get("attendance_enforcement") != "prefer"
             and prefs.get("attendance_mode") in {"in_person", "online"}):
         filters["attendance_mode"] = prefs["attendance_mode"]
+    if prefs.get("setting_enforcement") == "only" and prefs.get("setting") in SETTINGS:
+        filters["setting"] = prefs["setting"]
     if prefs.get("availability_enforcement") != "prefer":
         for name, value in AVAILABILITY_FILTERS.get(prefs.get("availability"), {}).items():
             filters[name] = list(value) if isinstance(value, list) else value
