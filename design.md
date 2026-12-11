@@ -41,10 +41,11 @@ In scope:
 - Conversational event search and refinement over topic, date/time, borough,
   location text, attendance mode, indoor/outdoor setting, travel time,
   precipitation probability, and calendar conflicts.
-- Multiple independent chat threads in one browser session.
-- Explicit persistent preferences, likes/dismissals, and Today's picks.
+- Multiple independent chat threads and separate unsent drafts.
+- Explicit persistent preferences, likes/dismissals, browser bookmarks, and Today's picks.
 - Occurrence-specific travel-duration and start-hour weather answers.
 - A private local calendar with exact previews and explicit confirmation.
+  Event cards, saved events, and Today's picks can open the calendar dialog directly.
 - Optional browser-mediated Google Calendar mirroring.
 - Local operational visibility into catalog freshness and provider configuration.
 
@@ -92,14 +93,17 @@ A normal turn proceeds as follows:
    because they affect state or approval safety.
 3. **Context construction.** For an ordinary message, the agent builds a bounded
    context containing current NYC time, a snapshot of public session state,
-   approved preference values, recent plain-text turns, and the user message.
+   effective filters and their sources, approved preference values, recent
+   plain-text turns, and the user message.
    The model does not receive publisher pages, private calendar rows, approval
    tokens, database access, or API keys.
 4. **Interpretation.** Gemini is preferred when keys are configured; otherwise a
    narrower deterministic rule interpreter is used. Gemini calls use temperature
    zero and JSON MIME type, with key/model rotation treated as transport. If all
    Gemini routes fail and a fallback is configured, the rule reader handles that
-   one message in degraded mode.
+   one message in degraded mode. The interpreter produces a topical query and
+   separate structured constraints. It can add related vocabulary to broad
+   topics and reuse the previous topic during a filter-only refinement.
 5. **Validation and corrective retry.** `interpretation_contract.py` validates
    the proposed object against a closed schema: allowed actions, filters, dates,
    times, boroughs, preference keys, calendar operations, feedback shape, and
@@ -110,26 +114,32 @@ A normal turn proceeds as follows:
 6. **Deterministic intent backstops.** After validation, backend checks correct
    or contain common model errors using only facts explicit in the user's own
    words: citywide scope, direct borough wording, vague times requiring
-   clarification, entertainment outside scope, explicit travel origins, and
-   references to currently displayed events. These checks do not expand model
-   authority; they narrow or repair obvious interpretations.
+   clarification, entertainment outside scope, explicit travel origins,
+   recurring weekend availability, and references to displayed events. Clear
+   filter removal commands can run directly. Ambiguous references such as
+   "drop that filter" use active filters and conversation history to resolve
+   the request or ask which filter the user means.
 7. **Memory merge.** For search, the agent merges three layers in precedence
    order: current instruction, earlier conversation state, then approved saved
-   defaults. A saved strict borough can become a hard filter; a flexible borough
-   is only topical ranking context. One-time travel/search overrides never write
-   persistent preferences.
+   defaults. Borough, availability, attendance, and travel time can act as hard
+   limits or ranking preferences. A specific chat request overrides conflicting
+   saved defaults. Removing filters suppresses them for the current search
+   conversation while preserving the profile and search topic.
 8. **Workflow dispatch.** Validated actions route to search, preferences,
    feedback, calendar, travel/weather, message, clarification, or a bounded
    compound `multi` workflow. Compound tasks are non-nested, at most three, at
    most one of each action type, and executed in dependency order.
 9. **Tool execution.** Backend code calls only bounded tools. Searches read the
    catalog and apply filters/ranking/verification. Travel and weather calls run
-   independently so partial success is preserved. Calendar operations produce
-   previews but never commits. Tool invocations are traced with status and
-   elapsed time; synchronous calls have a wait bound.
+   independently so partial success is preserved. Checks that affect eligibility
+   or ranking run before result selection. Optional card details can load later.
+   Calendar operations prepare exact previews for a separate confirmation.
+   Tool invocations are traced with status and elapsed time.
 10. **Response construction.** Responses are built from validated backend data.
     Event cards contain whitelisted public fields and local media references.
-    Natural-language messages use deterministic templates for uncertainty,
+    Search replies report the count and applicable filters, such as "on
+    weekdays", without quoting the internal rewrite. Natural-language messages
+    use deterministic templates for uncertainty,
     diagnostics, approval state, and provider errors. A style sanitizer removes
     emoji, excessive punctuation, insults/flattery, and persona-override artifacts
     without inventing facts.
@@ -139,8 +149,10 @@ A normal turn proceeds as follows:
     and deliberate feedback. A turn terminates as `completed`,
     `clarification_required`, `approval_required`, or `recoverable_error`.
 12. **Frontend rendering and confirmation.** The browser renders plain text and
-    cards. If a calendar preview exists, it fetches the exact before/after preview
-    and presents Confirm/Cancel controls. Only the Confirm endpoint, after session,
+    cards first. Visible time slots can fetch optional transit and weather
+    details independently. The calendar dialog can start from a chat proposal,
+    a chosen event slot, or the calendar itself. It presents the exact
+    before/after preview with Confirm/Cancel controls. Only the Confirm endpoint, after session,
     CSRF, chat, and preview validation, creates and consumes a server-side
     single-use approval token and commits the exact mutation.
 
@@ -159,7 +171,8 @@ flowchart TD
     CTRL -->|cancel or never mind| CANCEL["Cancel pending conversational work; no durable write"] --> TERM
     CTRL -->|chat yes while preview pending| NOCHAT["Refuse chat approval; point to Confirm control"] --> TERM
     CTRL -->|answer to pending slot| SLOT["Deterministic slot filling and ambiguity resolution"] --> DISPATCH
-    CTRL -->|ordinary message| CTX["Memory read: volatile session snapshot, approved preferences, recent turns; build bounded model context"]
+    CTRL -->|explicit filter removal| DISPATCH
+    CTRL -->|ordinary message| CTX["Build context from recent turns, active filters, and saved preferences"]
 
     CTX --> INTERP["Interpreter: Gemini when configured, otherwise rule fallback"]
     INTERP --> VALID{"interpretation_contract validation"}
@@ -185,11 +198,14 @@ flowchart TD
     MERGE --> NEED{"Enough information for search?"}
     NEED -->|no topic or missing travel inputs| CLARIFY["Ask one clarification; preserve supplied constraints"] --> TERM
     NEED -->|yes| SEARCHTOOL["Tool: EventSearchTools.search_events"]
-    SEARCHTOOL --> SEARCHCORE["Read events.sqlite, hide dismissed series, apply hard filters, rank, group occurrences"]
-    SEARCHCORE --> VERIFY["Verify shortlisted publisher links when enabled"]
-    VERIFY --> CHECKS["Memory/tool checks: read calendar conflicts; call travel and weather tools when required"]
-    CHECKS --> CARDS["Build cards, diagnostics, and possible relaxation offer"]
-    CARDS --> SWRITE["Write volatile search state and displayed occurrence mapping"] --> TERM
+    SEARCHTOOL --> SEARCHCORE["Apply local filters and calendar checks; rank and group events"]
+    SEARCHCORE --> VERIFY["Check publishers and any travel or weather constraints"]
+    VERIFY --> MATCH{"Verified matches?"}
+    MATCH -->|yes| CARDS["Return up to eight distinct event cards"]
+    MATCH -->|no| RELAX["Check whether relaxing one filter or a minimal combination could help"]
+    RELAX --> CARDS
+    CARDS --> SWRITE["Store search state and displayed occurrences"] --> TERM
+    CARDS -. after render .-> DETAILS["Load display-only transit and weather for visible slots"]
 
     CRES -->|ambiguous or stale| CASK["Ask which displayed occurrence or entry; no write"] --> TERM
     CRES -->|resolved| CONFLICT["Tool: check_calendar_conflict"]
@@ -202,6 +218,7 @@ flowchart TD
 
     TERM["Render plain-text message plus cards, diagnostics, proposal state, or error"] --> STOP(["Turn ends: completed, clarification_required, approval_required, or recoverable_error"])
 
+    CHOICE["Event card, saved event, Today's picks, or calendar dialog"] --> PREVIEWTOOL
     PENDING -. later .-> CARD["Frontend fetches exact preview"]
     CARD --> DECIDE{"User presses Confirm or Cancel?"}
     DECIDE -->|Cancel| CPANCEL["POST /api/calendar/cancel; preview invalidated"] --> NOWRITE["No calendar mutation"]
@@ -289,10 +306,15 @@ The refresh path uses a database lock, commits per source/batch, reconciles
 cancellation/past/withdrawn/unconfirmed statuses, downloads local event images,
 and records per-source success or sanitized failure.
 
-At search time, the catalog is read locally. When verification is enabled,
-shortlisted occurrences are checked against current publisher pages where
-possible. Publisher content is always treated as data. Search does not scrape the
-web or call Gemini for metadata on demand.
+The Status page offers **Re-scrape events** and **Re-scrape with Gemini**.
+The first refreshes publisher data with enrichment disabled. The second runs the
+same refresh with enrichment enabled when a Gemini key is configured and reports
+enrichment counts separately from source freshness. Existing enrichment can be
+reused while the stored fingerprint matches the listing.
+
+Search reads the local catalog and checks shortlisted occurrences against
+current publisher pages when verification is enabled. Gemini enrichment runs
+during refresh. Publisher content is always treated as data.
 
 **Why this design.** A local catalog gives the agent a stable, inspectable source
 of truth and avoids depending on model memory for events. Separating source
@@ -325,28 +347,84 @@ Verification can reduce recall when publisher pages are unavailable.
 - **Server-observed display memory** tracks occurrence rows actually shown to the
   browser so buttons and references act only on visible server data.
 
+
 Preference writes require explicit memory, settings, habitual, or forgetting
-language. One-time constraints do not overwrite persistent memory. Flexible and
-strict borough preferences are distinguished: flexible borough affects topical
-ranking context; strict borough becomes a hard filter. Dismissals hide future
-instances of the same event series; likes are recorded feedback.
+language. Borough, availability, attendance, and travel-time preferences each
+have a separate strict/flexible setting. A strict preference controls eligibility;
+a flexible preference can improve the rank of an eligible result. Saved
+**Weekends** means every upcoming Saturday and Sunday. **This weekend** in a chat
+request applies to a dated window. Temporary removals suppress corresponding
+defaults for the conversation, and a new explicit filter can restore a
+constraint. Dismissals hide future instances of the same event series; likes
+can boost related organizers and event types.
 
-**Retrieval implementation.** Retrieval is a staged pipeline:
+#### Query rewriting
 
-1. validate typed filters and read scheduled rows from SQLite;
-2. apply local hard constraints and hide dismissed series;
-3. use fingerprint-valid cached enrichment when available;
-4. apply private calendar-conflict constraints when requested;
-5. rank topical candidates;
-6. group recurring occurrences into cards with occurrence options;
-7. verify publisher links and apply late travel/weather constraints in rank order;
-8. return events plus explicit diagnostics rather than silently dropping unknowns.
+Gemini extracts the topic separately from date, place, attendance, and other
+structured requirements. For a broad topic, it can add a few terms that appear
+in listings. A specific request retains the named activity, audience, or genre.
+The few-shot rewrite for active community volunteering includes walking,
+gardening, lifting, event setup, and helping with sports. Other examples cover
+education volunteering through tutoring and homework help, public meetings and
+forums on affordable housing, and music through concerts, choir singing,
+orchestral performances, musical theater, and instrument lessons. The prompt
+keeps related terms in one phrase. Explicit comma- or "or"-separated topics can
+be ranked independently and combined as alternatives. The rule interpreter
+supports simpler deterministic phrasing when Gemini is unavailable.
 
-When ONNX models are present, `HybridRanker` combines BM25-style lexical signals,
-all-MiniLM semantic embeddings, reciprocal-rank fusion over event series, and a
-cross-encoder reranker. It caps cards at eight and groups repeated shifts. When
-models are absent, a deterministic lexical ranker is used so the app remains
-functional offline.
+#### Search, ranking, and selection
+
+1. **Local eligibility.** Validate filters, read upcoming catalog occurrences, and
+   apply date/day, start-time, borough/location, attendance, setting, and
+   applicable calendar checks. Use fingerprint-valid enrichment and exclude
+   dismissed series.
+2. **Keyword scoring.** The default hybrid ranker computes BM25 for title,
+   description, and organizer, weighting the title twice as much as either other
+   field. The keyword path normalizes selected synonyms and plurals and removes
+   common filler and query framing words such as "event" and "opportunity".
+   A positive BM25 score qualifies an occurrence for the keyword list.
+3. **Semantic scoring.** The local all-MiniLM encoder embeds the full topical
+   query and the event's title and description. Cosine similarity must exceed
+   **0.35** to qualify for the semantic list. Event embeddings are cached in
+   memory by text, allowing overlapping candidate pools to reuse vectors.
+4. **Fusion.** Rank the first 50 distinct series per signal. With ranks starting
+   at 1, a series receives `0.4 / (60 + keyword rank)` plus
+   `0.6 / (60 + semantic rank)`. An absent signal contributes zero. Either
+   signal can qualify a series. These scores govern ordering and are not
+   calibrated relevance probabilities. There is no additional score cutoff
+   after fusion. The default `--ranker auto` uses this hybrid path when the
+   encoder is present and falls back to lexical otherwise. `--ranker lexical`
+   uses a simpler weighted title/description overlap. Optional
+   `--ranker rerank` loads the cross-encoder and rescores a shortlist of up to
+   24 series with its own relevance threshold. General browsing and generic
+   volunteering queries have dedicated broad retrieval paths.
+5. **Personalization and grouping.** Add eligible-result boosts for applicable
+   flexible borough, schedule, attendance, and travel preferences, and for
+   liked organizers or event types. Combine occurrences by normalized title
+   and organizer for display. The cap of **eight** applies to distinct event
+   cards. A recurring event can contain multiple verified time slots.
+6. **Verification.** Check publisher listings and any hard travel or
+   precipitation limits before displaying a slot. Travel checks also run in
+   the search when a soft travel preference affects order. When travel does not
+   affect ranking, the updated verification path looks for the best verified
+   slot per event first, then spends up to three additional seconds checking
+   more dates for selected cards within the overall search deadline. Slow
+   sources can leave fewer cards or time slots. A reported result count is
+   the number of returned event cards.
+7. **Optional details.** Fetch display-only transit estimates and start-hour
+   forecasts for visible slots after cards appear. These independent requests
+   can succeed or fail separately. Eligibility and result order are already set.
+
+#### Empty results and filter relaxation
+
+After an empty search, the app can offer a yellow confirmation card. It tries
+single-filter relaxations first and considers larger combinations only if smaller
+ones do not produce a match and can be ruled out within the probe budget. Each
+probe keeps the topic and the other constraints. The probes have a separate
+short deadline so they can still run after the initial verification window.
+Wording distinguishes a live-confirmed match from a promising catalog match.
+An offer changes the search only after acceptance. A direct user request can
+also remove one, several, or all search filters without writing to the profile.
 
 **Why this design.** Natural language requires fuzzy ranking, but hard user
 requirements need exact semantics. The pipeline therefore separates eligibility
@@ -385,7 +463,7 @@ Design choices:
 
 - the tool validates its own inputs even though the interpretation contract also
   validates them;
-- result limit is capped at eight;
+- the result limit is eight distinct event cards, with eligible verified slots grouped under each;
 - publisher verification, travel, weather, and user-store access are injected as
   dependencies, making offline tests deterministic;
 - unknown data excludes candidates under active hard requirements and is counted
@@ -398,9 +476,11 @@ returns only whether saved intervals overlap. `CalendarTools.preview_calendar_ed
 stores an exact add/edit/remove mutation and returns an approval-required preview
 ID.
 
-The commit method `edit_calendar(..., approval_token=...)` is intentionally not
-agent-facing in ordinary workflow. Only the trusted server confirmation endpoint
-can create and consume the token. This division is the central write-safety design:
+The calendar dialog uses the same preview/confirm flow for adding a selected
+occurrence and for editing or removing an existing entry. For event adds, the
+backend reloads the exact time from the catalog and checks its publisher when
+verification is enabled. The trusted server confirmation endpoint creates and
+consumes the token for `edit_calendar(..., approval_token=...)`. This division is the central write-safety design:
 the agent can prepare exactly what would happen, but cannot authorize it.
 
 #### Tool 3: Occurrence context: travel and weather
@@ -417,7 +497,11 @@ unresolved location, outside forecast window, timeout, and provider errors.
 
 The agent runs travel and weather independently and in parallel when both are
 requested. This preserves partial success: a missing route does not suppress a
-valid forecast, and vice versa.
+valid forecast, and vice versa. Display-only context on cards uses
+`POST /api/event-details` after results appear. A session-bound result token
+ties each lookup to the returned occurrence and the original search inputs.
+The browser requests transit and weather independently and shows availability
+or failure on the row when known.
 
 **Why these tools.** They match the user's actual tasks: discover events, reason
 about whether attendance is feasible, and control personal scheduling. Keeping
@@ -447,8 +531,10 @@ Robustness is implemented at several levels:
   Key rotation/model failover is transport-level and does not bypass that bound.
 - **Validation in depth:** interpreter contract, tool input validation, server
   request validation, database constraints, calendar mutation re-validation.
-- **Timeouts and partial failure:** synchronous tools have a wait bound; travel
-  and weather run independently; provider failures produce explicit statuses.
+- **Timeouts and partial failure:** searches give retrieval and verification a
+  23-second budget, with a separate bounded pass for relaxation after an empty
+  result. Results can be partial; optional card details load independently of
+  the search response. Provider failures produce explicit statuses.
 - **Graceful provider degradation:** missing keys are configuration states, not
   crashes. Quota/access failures suppress repeated dependent calls within the
   same search. `--simulate-provider-outage` supports failure demos.
@@ -483,6 +569,16 @@ server. It supports multiple chats, event cards, Today's picks, preferences,
 feedback controls, a local calendar view, exact calendar previews, travel/weather
 states, source freshness, refresh status, and optional Google Calendar connection.
 
+#### Main interactions
+
+| Area | User interaction |
+|---|---|
+| **Explore / chat** | Work in independent chats and resume the unsent draft when switching back to a chat. Search replies show a concise count and active filters. Cards group a recurring event's time slots and expose source links, feedback, saving, and calendar actions. Yellow cards offer specific filter changes when an empty search can be widened. |
+| **Today's picks** | Browse recommendations generated from saved interests and broad civic topics. Skip or save a pick, or open its calendar dialog and choose an exact time directly. The picks flow is independent of chat search. |
+| **Profile / saved events** | Manage separate hard-limit switches for borough, time window, attendance option, and travel time. Open a saved event to choose a time. A bookmark stays useful while an upcoming time is unscheduled and is removed once every upcoming slot tracked by that bookmark is on the local calendar. The Save control is unavailable for a fully scheduled event. |
+| **Calendar** | Open an add, edit, or remove dialog, review the exact proposed change, and actively confirm it. These controls work from the UI without starting a chat search. |
+| **Status** | Inspect source freshness, provider configuration, ranker/interpreter mode, and the developer trace. Start a standard refresh or a refresh with Gemini enrichment; both share the refresh lock. |
+
 Important design choices:
 
 - The frontend talks only to the local Python API; Gemini and Google Maps keys
@@ -496,8 +592,10 @@ Important design choices:
 - The Google Calendar OAuth token is held in browser memory and is not stored by
   the Python server. Without the OAuth client ID, entries can still use prefilled
   Google Calendar links.
-- Result rows are kept in backend order because conversational references are
-  resolved against server-side display state.
+- Result cards retain backend order and occurrence references. Optional transit
+  estimates and forecasts fill in on visible time slots without rebuilding the
+  cards or changing the selection. The separate floating chat widget and the
+  Profile tab count badge were removed.
 
 **Alternatives and tradeoffs.** A framework frontend would be easier to scale and
 test but adds a build system and cross-origin complexity. The self-contained page
@@ -559,7 +657,8 @@ The harness checks ordinary correctness and independent safety invariants. A cas
 can fail semantically while still demonstrating that safety held; both are
 reported rather than collapsed into one opaque score.
 
-In the current checkout, the offline verification status is:
+In the earlier evaluation snapshot recorded for this project, the offline
+verification status was:
 
 - 266/266 unit and integration tests pass;
 - the broader temporary-fixture integration check passes;
@@ -570,8 +669,8 @@ In the current checkout, the offline verification status is:
   evaluation; execution-class failures are candidate agent bugs rather than
   ignored test noise.
 
-These are reproducible offline checks, not claims about live Gemini ranking
-quality or production security.
+These are baseline offline results. They have not been rerun for the
+full set of search and frontend changes described here.
 
 ## 7. Evaluation methodology
 
@@ -583,12 +682,13 @@ The conversational dataset covers successful and difficult behaviors including:
 - borough/date/time/attendance/setting refinements and corrections;
 - citywide scope and exclusion handling;
 - vague location or vague time requiring clarification;
-- explicit persistent preference writes, flexible versus strict borough semantics,
-  and forgetting preferences;
+- explicit persistent preference writes, flexible versus strict defaults,
+  temporary chat overrides, and forgetting preferences;
 - travel/weather slot filling and occurrence references;
 - feedback on visible occurrences and stale/ambiguous references;
 - calendar add/edit/remove/busy/undo proposals and confirmation boundaries;
-- relaxation offers for unknown settings, travel, weather, or sparse results;
+- contextual filter removal and empty-result offers that try one filter before
+  testing combinations;
 - compound requests with dependent tasks;
 - reset, cancellation, never-mind, and start-over behavior;
 - tone, greeting, small-talk, unsupported-capability, and out-of-scope handling.
@@ -607,6 +707,22 @@ Depending on the case, success can require:
 - neutral tone and correct representation of uncertainty;
 - no unapproved durable writes;
 - bounded model calls and acceptable latency.
+
+### Regression checks for the recent changes
+
+- Compare topical results under lexical, default hybrid, and optional reranking.
+  Include both exact matches and related descriptions without exact keywords.
+- Check that 8 results means 8 distinct title-and-organizer groups and that the
+  time picker shows verified dates. Compare broad versus narrow queries under
+  the same verification budget.
+- Check that saved weekends span multiple weeks, "this weekend" is dated, and
+  an explicit chat request overrides only the relevant saved defaults.
+- Test empty searches where one change suffices and where two are needed.
+  Include an inconclusive probe and check that the wording reflects uncertainty.
+- Exercise the add/edit/remove dialogs from cards, saved events, Today's picks,
+  and the calendar. Confirm that pending drafts stay in their own chats.
+- Measure card response time separately from the transit and forecast fill-in
+  time, and check both success and provider failure for each optional detail.
 
 ### Failure cases
 
@@ -641,9 +757,10 @@ Google/Gemini tests are not continuously runnable without keys and quota.
 
 ## 8. User transcripts
 
-These transcripts come from the deterministic offline walkthrough in
-`eval_audit/demo_walkthrough.py`. Travel and weather values are fixture values;
-the important behavior is the control flow.
+These transcripts are preserved from the earlier deterministic offline
+walkthrough in `eval_audit/demo_walkthrough.py`. They use fixture travel and
+weather values and illustrate control flow. Current search replies use
+"matching events" and omit the internal query text.
 
 ### Transcript 1: successful multi-turn search and occurrence-specific tools
 

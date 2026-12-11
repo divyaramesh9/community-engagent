@@ -306,8 +306,12 @@ def _redacted_interpretation_value(key, value):
     if not isinstance(value, dict):
         return _redact_trace_data(value)
     value = dict(value)
-    if key in {"travel", "travel_weather"} and value.get("origin"):
+    if key in {"travel", "travel_weather", "control"} and value.get("origin"):
         value["origin"] = "[redacted]"
+    if key == "control":
+        for field_name in ("target", "destination"):
+            if value.get(field_name):
+                value[field_name] = "[redacted]"
     if key == "preference_updates" and value.get("origin"):
         value["origin"] = "[redacted]"
     if key == "calendar":

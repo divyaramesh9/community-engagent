@@ -6,6 +6,7 @@ Inputs use ISO 8601 datetimes with an explicit UTC offset, for example
 """
 
 import concurrent.futures
+from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import asdict, fields
 from datetime import date, datetime, time, timezone
@@ -15,6 +16,8 @@ import json
 from math import isfinite
 import os
 import re
+import sqlite3
+from pathlib import Path
 import time as time_module
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -23,7 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from event_retrieval import (
     BROWSE_ALL_QUERY, DB_PATH as EVENT_DB_PATH, EventFilters, NoRoute,
-    ProviderError, phrase, search_events)
+    ProviderError, catalog_title_match, phrase, search_events)
 from scrape_events import live_source_verifier
 import calendar_approval
 from user_db import UserStore
@@ -56,16 +59,16 @@ def _find_filter_relaxation(options, probe, deadline, confirm=None):
     active.sort(key=lambda item: not (
         set(item[1]) & {"max_travel_minutes", "max_precipitation_probability"}))
     for size in range(1, len(active) + 1):
-        unresolved = False
+        # Reserve time for combinations even if a provider is slow.
+        per_probe = 0.55 if size == 1 and len(active) > 1 else 1.5
         for group in combinations(active, size):
             remaining = deadline - time_module.monotonic()
             if remaining <= 0:
                 return None
             removed = {key for _, keys in group for key in keys}
             requirements = {key: value for key, value in options.items() if key not in removed}
-            candidate = probe(requirements, min(remaining, 1.5))
+            candidate = probe(requirements, min(remaining, per_probe))
             if not candidate.events:
-                unresolved |= bool(candidate.verification_incomplete or candidate.provider_errors)
                 continue
             basis = "catalog"
             if confirm is not None:
@@ -81,9 +84,6 @@ def _find_filter_relaxation(options, probe, deadline, confirm=None):
                 "labels": [label for label, _ in group],
                 "basis": basis,
             }
-        if unresolved:
-            # A smaller option may still work. Don't offer a larger combination.
-            return None
     return None
 
 
@@ -120,12 +120,21 @@ class EventSearchTools:
         self.include_event_weather = include_event_weather
         self.source_verifier_factory = source_verifier_factory
 
+    def mentioned_catalog_title(self, text):
+        uri = Path(self.db_path).resolve().as_uri() + "?mode=ro"
+        try:
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as db:
+                return catalog_title_match(db, text)
+        except sqlite3.Error:
+            return None
+
     def search_events(
         self, query: str, *, filters: dict | None = None, limit: int = 8,
         origin: str | None = None, method: str | None = None,
         departure_time: str | None = None,
         preferred_availability: str | None = None,
         preferred_attendance_mode: str | None = None,
+        preferred_setting: str | None = None,
         preferred_travel_minutes: float | None = None,
     ) -> dict:
         """Search local civic events using topical text and explicit hard filters.
@@ -226,6 +235,7 @@ class EventSearchTools:
                 check_unknown_borough=False,
                 preferred_availability=preferred_availability,
                 preferred_attendance_mode=preferred_attendance_mode,
+                preferred_setting=preferred_setting,
                 preferred_travel_minutes=None if relaxation_probe else preferred_travel_minutes,
             )
 
@@ -287,11 +297,13 @@ class CalendarTools:
         title: str | None = None, location: str | None = None,
         starts_at: str | None = None, ends_at: str | None = None,
         event_id: int | None = None, source_url: str | None = None,
+        history: dict | None = None,
     ) -> dict:
         """Propose a calendar change and return its preview ID for user confirmation."""
         return self.edit_calendar(
             action, entry_id=entry_id, title=title, location=location,
             starts_at=starts_at, ends_at=ends_at, event_id=event_id, source_url=source_url,
+            history=history,
         )
 
     def cancel_calendar_preview(self, preview_id):
@@ -308,12 +320,13 @@ class CalendarTools:
         starts_at: str | None = None, ends_at: str | None = None,
         event_id: int | None = None,
         source_url: str | None = None, approval_token: str | None = None,
+        history: dict | None = None,
     ) -> dict:
         """Prepare a preview, or commit the exact fields with a trusted approval token."""
         changes = {k: v for k, v in dict(title=title, location=location, starts_at=starts_at,
                    ends_at=ends_at, event_id=event_id, source_url=source_url).items() if v is not None}
         if approval_token is None:
-            ref = calendar_approval.preview(self.store, action, entry_id, **changes)
+            ref = calendar_approval.preview(self.store, action, entry_id, history=history, **changes)
             return {"status": "approval_required", "preview_id": ref}
         return calendar_approval.apply(self.store, approval_token, action, entry_id, **changes)
 

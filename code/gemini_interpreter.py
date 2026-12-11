@@ -21,8 +21,10 @@ from style_policy import STYLE_POLICY
 INTERPRETATION_SCHEMA = {
     "type": "OBJECT",
     "properties": {
-        "action": {"type": "STRING", "enum": ["search", "clarify", "message", "preferences", "calendar", "feedback", "travel_weather", "multi"]},
+        "action": {"type": "STRING", "enum": ["search", "clarify", "message", "preferences", "calendar", "feedback", "travel_weather", "multi", "control"]},
         "tasks": {"type": "ARRAY", "items": {"type": "OBJECT"}},
+        "control": {"type": "OBJECT"},
+        "interest_mode": {"type": "STRING", "enum": ["append", "replace"]},
         "reset": {"type": "BOOLEAN"},
         "query": {"type": "STRING"},
         "filter_updates": {

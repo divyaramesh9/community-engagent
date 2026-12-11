@@ -55,14 +55,14 @@ This is a COMS 4995 course demo, not a production multi-user service.
 code/static/index.html  <->  code/server.py  <->  data/events.sqlite
         local browser           stdlib HTTP        data/users.sqlite
                                       |
-                                      +-> optional Gemini interpretation
+                                      +-> Gemini interpretation for normal chat
                                       +-> optional Google Routes/Geocoding/Weather
                                       +-> local ONNX/lexical event ranking
 
 code/scrape_events.py is a separate refresh path; normal chat requests do not scrape.
 ```
 
-Gemini, when configured, only proposes a structured interpretation. Backend
+Normal chat sends each message to Gemini for a structured interpretation. Backend
 validation in `code/interpretation_contract.py` is the trusted boundary: it
 rejects unsupported actions, filters, IDs, calendar operations, preference keys,
 and malformed travel/weather requests before state or tools are touched.
@@ -99,8 +99,9 @@ optional.
    [ -f .env ] || cp .env.example .env
    ```
 
-   The app runs without keys, but Gemini and Google features are limited. Edit
-   `.env` only on your local machine; it is gitignored. `code/server.py` and
+   Normal chat needs a Gemini key. Without one, you can still use direct UI
+   controls or explicitly start the offline demo with `--interpreter rule`.
+   Edit `.env` only on your local machine. It is gitignored. `code/server.py` and
    `code/scrape_events.py` load it at startup without overriding variables
    already exported in the shell.
 
@@ -145,7 +146,7 @@ Useful server flags:
 
 - `--port 8001` — use another local port.
 - `--no-event-weather` — do not prefetch weather onto result cards.
-- `--interpreter rule` or `--interpreter gemini` — force an interpreter for testing.
+- `--interpreter rule` selects the offline demo. Normal chat uses Gemini and reports an error if no configured model can respond.
 - `--no-verify` — skip live publisher verification; intended for synthetic fixture catalogs.
 - `--simulate-provider-outage travel|weather|both` — demo provider-failure handling.
 
@@ -153,7 +154,7 @@ Useful server flags:
 
 | Variable | Purpose | If absent |
 |---|---|---|
-| `GEMINI_API_KEY`, `GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, …, or comma-separated `GEMINI_API_KEYS` | Enables the Gemini interpreter and optional scrape enrichment. Multiple keys are rotated on rate limits/invalid keys; use separate Google Cloud projects for independent quotas. | A narrower deterministic rule interpreter handles simple phrasing. |
+| `GEMINI_API_KEY`, `GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, …, or comma-separated `GEMINI_API_KEYS` | Enables the Gemini interpreter and optional scrape enrichment. Multiple keys are rotated on rate limits/invalid keys; use separate Google Cloud projects for independent quotas. | Normal chat reports that the interpreter is unavailable. Explicit offline mode still works for simple phrases. |
 | `GEMINI_INTERPRETER_MODELS` | Optional comma-separated Gemini model priority list. `GEMINI_INTERPRETER_MODEL` is the legacy single-model form. | Uses the built-in default model. |
 | `GOOGLE_MAPS_API_KEY` | Enables live Routes, Geocoding, and Weather lookups. The key needs those Google APIs enabled. | Travel/weather checks return explicit `missing_key` statuses. |
 | `GOOGLE_OAUTH_CLIENT_ID` | Enables the browser Google Calendar connection. Use a web OAuth client allowed on your local origin. This is a client ID, not a secret. | The app still has its local calendar and prefilled Google Calendar links. |
@@ -264,8 +265,9 @@ see `docs/evaluation.md` before using it.
   validated HTTP(S) URLs.
 - Missing or unknown values remain unknown. They are never displayed as zero
   travel minutes, zero precipitation, invented locations, or fabricated forecasts.
-- The rule fallback is intentionally narrower than Gemini. Gemini output varies
-  and is validated rather than trusted.
+- The explicit offline demo uses narrower rule-based interpretation. Normal
+  chat does not switch to that mode on errors. Gemini output is validated before
+  any action. Calendar edits, including undo and redo, require UI confirmation.
 - Travel estimates are durations only, not turn-by-turn directions or arrive-by
   planning. Weather is only the returned forecast-hour interval.
 - Google Calendar synchronization is browser-only and best-effort; the local

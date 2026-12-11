@@ -54,6 +54,50 @@ class PreferenceFeedbackWorkflow:
             updates, interp["preference_clears"], trace, additive_interests=(
                 "instead" not in lower and "replace" not in lower))
 
+    def _propose_semantic_preferences(self, session, interp, trace):
+        updates = dict(interp["preference_updates"])
+        clears = list(interp["preference_clears"])
+        additive = interp["interest_mode"] == "append"
+        if "borough" in updates and "borough_enforcement" not in updates:
+            question = "Should that borough be a flexible preference or a strict requirement?"
+            state = "choose_enforcement"
+        else:
+            fields = [f"{key}={value!r}" for key, value in sorted(updates.items())]
+            fields += [f"clear {key}" for key in sorted(clears)]
+            if set(updates) == {"borough", "borough_enforcement"} and not clears:
+                verb = "Require" if updates["borough_enforcement"] == "only" else "Prefer"
+                fields = [f"{verb} events in {updates['borough']}"]
+            question = "Save to your profile? " + ", ".join(fields) + "."
+            old = session.pending_preference or {}
+            if old.get("state") == "confirm_save" and old.get("question") == question:
+                return self._reply("I haven't saved that change. Use Save to profile below or edit Profile directly.",
+                                   trace=trace, needs_clarification=True)
+            state = "confirm_save"
+        session.pending_preference = {
+            "state": state, "updates": updates, "clears": clears,
+            "additive": additive, "question": question,
+        }
+        return self._reply(question, trace=trace, needs_clarification=True)
+
+    def _continue_semantic_preferences(self, session, answer, trace):
+        pending = session.pending_preference
+        if pending is None:
+            return None
+        updates = dict(pending["updates"])
+        if pending.get("state") == "choose_enforcement":
+            if "enforcement" not in answer:
+                return self._reply(pending["question"], trace=trace, needs_clarification=True)
+            updates["borough_enforcement"] = answer["enforcement"]
+            return self._propose_semantic_preferences(session, {
+                "preference_updates": updates, "preference_clears": pending["clears"],
+                "interest_mode": "append" if pending["additive"] else "replace",
+            }, trace)
+        if pending.get("state") != "confirm_save" or "enforcement" in answer:
+            return None
+        session.pending_preference = None
+        return self._save_preferences(updates, pending["clears"], trace,
+                                      additive_interests=pending["additive"])
+
     def _save_preferences(self, updates, clears, trace, *, additive_interests=True):
         updates = dict(updates)
         clears = set(clears)
