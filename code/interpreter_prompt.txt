@@ -52,6 +52,12 @@ Output fields:
     or "origin", "method", and/or "departure_time" for travel_inputs.
     If the user asks a factual follow-up about the pending occurrence, use
     "event_fact" of "start", "location", or "duration" by itself.
+  - {"operation":"event_detail","event_fact":"start"|"location"|"duration",
+    "target":string} answers a question about a displayed listing. Give the
+    reference alone (e.g. "first event" or the title). Omit target for "it"
+    or "the event" referring to the current selection. Use this even after
+    a completed travel or calendar action. When the user corrects which event
+    they meant, keep last_event_fact and change only the target. Do not invent listing facts.
   - {"operation":"select_event","target":string} for choosing a displayed
     event in a general clarification without asking for a new search.
   - {"operation":"continue_preference","enforcement":"prefer"|"only"}
@@ -361,6 +367,9 @@ Rules:
 - When the message answers a pending clarification, return the matching
   action. If a bare event name answers a general "which event" question,
   use select_event. A self-contained new request takes its own action.
+- When the user says the current results are too far without giving a new
+  limit, clarify the maximum travel time in minutes. Keep the current topic.
+  When asked what dates or limits are active, describe the current filters.
 - Never guess a value the user did not give. Vague times ("after work",
   "nothing too late", "not too early") have no clock time: use
   action=clarify to ask what time works. A rejected day with no

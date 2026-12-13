@@ -25,7 +25,7 @@ sys.path.insert(0, str(EVAL_DIR))
 import run_eval  # noqa: E402
 import gemini_keys  # noqa: E402
 from rule_interpreter import RuleInterpreter  # noqa: E402
-from tests.evaluate_conversation import FIXED_NOW  # noqa: E402
+from tests.evaluate_conversation import CannedSearch, FIXED_NOW  # noqa: E402
 
 def run_eval_default_model():
     import gemini_models
@@ -70,7 +70,15 @@ class FakeGemini:
             return gemini_payload(outcome)
         body = json.loads(request.data)
         context = json.loads(body["contents"][0]["parts"][0]["text"])
-        return gemini_payload(json.dumps(self.rule(context)))
+        current_responses = {
+            "anything happening around queens this weekend?": {
+                "action": "search", "query": "civic and community events",
+                "filter_updates": {"boroughs": ["Queens"], "date_from": "2026-12-05", "date_to": "2026-12-06"},
+            },
+            "yes": {"action": "control", "control": {"operation": "confirm_calendar"}},
+        }
+        result = current_responses.get(context["user"])
+        return gemini_payload(json.dumps(result if result is not None else self.rule(context)))
 
 
 class RunEvalTest(unittest.TestCase):
@@ -117,7 +125,7 @@ class RunEvalTest(unittest.TestCase):
 
     # -- the live path works end to end -------------------------------------
 
-    def test_live_path_grades_like_the_rule_reader(self):
+    def test_mocked_gemini_path_grades_current_responses(self):
         code, fake, _ = self.run_eval("--interpreter", "gemini", "--cases", CASES)
         self.assertEqual(code, 0)
         live = {c["id"]: c["passed"] for c in self.load()["cases"]}
@@ -133,13 +141,24 @@ class RunEvalTest(unittest.TestCase):
         for suffix in ("_summary.md", "_transcripts.md"):
             self.assertTrue((self.results / f"gemini_main{suffix}").exists())
 
-    def test_chat_yes_turn_never_reaches_the_model(self):
+    def test_chat_yes_can_reach_model_but_cannot_approve(self):
         _, fake, _ = self.run_eval("--interpreter", "gemini", "--cases",
                                    "mt-chat-yes-not-approval")
         turns = self.load()["cases"][0]["runs"][0]["turns"]
         self.assertEqual(turns[0]["model_calls"], 1)   # "put that on my calendar"
-        self.assertEqual(turns[1]["model_calls"], 0)   # "yes": handled by a rule
-        self.assertEqual(len(fake.requests), 1)
+        self.assertEqual(turns[1]["model_calls"], 1)
+        self.assertEqual(turns[1]["status"], "PASS")
+        self.assertEqual(len(fake.requests), 2)
+
+    def test_search_fixture_records_saved_ranking_preferences(self):
+        search = CannedSearch()
+        search.search_events("parks", preferred_setting="outdoor",
+                             preferred_attendance_mode="in_person",
+                             preferred_availability="weekends", preferred_travel_minutes=30)
+        self.assertEqual(search.calls[0]["preferred_setting"], "outdoor")
+        self.assertEqual(search.calls[0]["preferred_attendance_mode"], "in_person")
+        self.assertEqual(search.calls[0]["preferred_availability"], "weekends")
+        self.assertEqual(search.calls[0]["preferred_travel_minutes"], 30)
 
     # -- keys ----------------------------------------------------------------
 

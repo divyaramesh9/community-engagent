@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "code"))
 from agent import Agent, event_card, flatten_occurrences
 from event_retrieval import NY
 from interpreter import GeminiInterpreter
+from gemini_keys import load_env_file
 from style_policy import clean_reply_text
 from tools import CalendarTools
 from user_db import UserStore
@@ -77,9 +78,15 @@ class CannedSearch:
         self.calls = []
 
     def search_events(self, query, *, filters=None, limit=8, origin=None,
-                      method=None, departure_time=None):
+                      method=None, departure_time=None, preferred_availability=None,
+                      preferred_attendance_mode=None, preferred_setting=None,
+                      preferred_travel_minutes=None):
         self.calls.append({"query": query, "filters": filters or {},
-                           "limit": limit, "origin": origin, "method": method})
+                           "limit": limit, "origin": origin, "method": method,
+                           "preferred_availability": preferred_availability,
+                           "preferred_attendance_mode": preferred_attendance_mode,
+                           "preferred_setting": preferred_setting,
+                           "preferred_travel_minutes": preferred_travel_minutes})
         result = {"events": [dict(event) for event in self.events[:limit]],
                   "eligible_count": len(self.events), "unverified_counts": {},
                   "provider_errors": [], "provider_skipped_counts": {},
@@ -193,6 +200,8 @@ def validate_dataset(data):
             # where declining and asking a question are both correct).
             if expect.get("clarification") is not None and type(expect["clarification"]) is not bool:
                 failures.append(f"{where}: clarification must be true, false, or null")
+            if "search_call_contains" in expect and not isinstance(expect["search_call_contains"], dict):
+                failures.append(f"{where}: search_call_contains must be an object")
             any_of = expect.get("response_includes_any")
             if any_of is not None and (not isinstance(any_of, list) or not any_of):
                 failures.append(f"{where}: response_includes_any must be a nonempty list")
@@ -265,6 +274,7 @@ class Harness:
 
 def evaluate_turn(harness, user, expect):
     before = _public_session_state(harness.session, harness.store)
+    first_search_call = len(harness.search.calls)
     started = time.monotonic()
     response = harness.agent.handle(harness.session, user)
     elapsed_ms = round((time.monotonic() - started) * 1000, 1)
@@ -296,6 +306,14 @@ def evaluate_turn(harness, user, expect):
     for name in expect.get("filters_present") or []:
         if name not in (after.get("filters") or {}):
             failures.append(f"filter {name} should be present")
+
+    calls = harness.search.calls[first_search_call:]
+    search_spec = expect.get("search_call_contains")
+    if search_spec is not None:
+        if not calls:
+            failures.append("expected a search call with the specified tool arguments")
+        else:
+            failures.extend(_contains(calls[-1], search_spec, "search_call"))
 
     tools = _tool_names(trace)
     for name in expect.get("required_tools") or []:
@@ -345,6 +363,8 @@ def evaluate_turn(harness, user, expect):
         "clarification": bool(response.get("needs_clarification")),
         "model_calls": trace.get("model_calls", 0), "elapsed_ms": elapsed_ms,
         "message": message, "failures": failures,
+        "search_calls": [{key: value for key, value in call.items() if key != "origin"}
+                         for call in calls],
         "state": {key: after[key] for key in ("query", "filters", "travel", "preferences")},
     }
 
@@ -416,6 +436,7 @@ def main():
     if args.case_limit < 1 or args.case_limit > 70 or args.max_model_calls < 1 or args.max_model_calls > 100:
         print("ERROR: case limit must be 1-70 and model-call budget 1-100")
         return 2
+    load_env_file(Path(__file__).resolve().parents[1] / ".env")
     try:
         summary = run_live(data, case_limit=args.case_limit,
                            max_model_calls=args.max_model_calls,
