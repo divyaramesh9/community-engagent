@@ -113,7 +113,8 @@ class TravelWeatherWorkflow:
         if fact == "location" or (fact is None and re.search(r"\b(?:where|location|venue|address)\b", lower)):
             facts.append("The published location is "
                          + (occurrence.get("display_location")
-                            or "not published") + ".")
+                            or occurrence.get("street_address") or occurrence.get("venue_name")
+                            or occurrence.get("location_text") or "not published") + ".")
         if fact == "duration" or (fact is None and re.search(r"\b(?:how long|duration|last)\b", lower)):
             if occurrence.get("start_time") and occurrence.get("end_time"):
                 facts.append("The published time window is "
@@ -123,6 +124,8 @@ class TravelWeatherWorkflow:
         if not facts:
             return None
 
+        if not pending.get("state"):
+            return self._reply(" ".join(facts), trace=trace)
         state = pending.get("state")
         if state == "travel_inputs":
             request = dict(pending.get("request") or {})

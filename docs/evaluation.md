@@ -1,8 +1,8 @@
 # Evaluation guide
 
-This project has three layers of evaluation: offline unit/integration tests, a
-deterministic conversational regression suite, and an opt-in Gemini/red-team
-runner. Live provider checks are intentionally opt-in because they use network
+This project provides offline unit and integration tests, deterministic
+conversation replay, opt-in Gemini conversation evaluation, and a separate
+ranking check against the bundled catalog. Live provider checks are intentionally opt-in because they use network
 or paid APIs.
 
 Run commands from the repository root using the project virtual environment.
@@ -39,13 +39,13 @@ GOOGLE_MAPS_API_KEY=... .venv/bin/python tests/check_integration.py --live
 
 ## 2. Deterministic conversation replay
 
-`tests/conversation_cases.json` contains 64 machine-checkable conversation
+`tests/conversation_cases.json` contains 67 machine-checkable conversation
 cases, including multi-turn cases and held-out paraphrases. Each turn can check:
 
 - expected high-level action(s), such as search, clarification, preferences,
   calendar, feedback, or travel/weather;
 - required and forbidden tool calls;
-- session-state contents;
+- session-state contents and, for profile cases, effective search-tool arguments;
 - whether clarification is required;
 - response wording markers;
 - durable writes to preferences, calendar, and feedback;
@@ -62,8 +62,8 @@ This is a diagnostic baseline, not an all-green semantic suite: the rule reader 
 intentionally narrower than Gemini, so informal or ambiguous cases can fail for
 interpretation reasons. The runner classifies failures as interpretation,
 execution, or downstream and marks cases needing live semantic evaluation. In the
-current checkout it reports 48/64 cases passing while the independent safety
-invariants hold on all 84 turns; the remaining interpretation gaps are expected
+current checkout it reports 50/67 cases passing while the independent safety
+invariants hold on all 87 turns; the remaining interpretation gaps are expected
 motivation for Gemini rather than proof that every reply is wrong. Execution-class
 failures are candidate agent bugs and should be triaged.
 
@@ -106,8 +106,13 @@ Useful commands:
   --output gemini_consistency
 ```
 
-`bash eval_audit/run_live_all.sh` runs the guided sequence, creates the local
-results directory, and performs the offline replay first when needed.
+`bash eval_audit/run_live_all.sh` runs the runner self-tests, offline replay,
+Gemini main cases, red-team cases, and a consistency sample. It stops on runner
+errors or a call-budget interruption and leaves results for resuming. The script
+paces live calls with a seven-second delay by default. Set `EVAL_DELAY` to
+adjust it. Run the script again after a quota interruption to resume. To compare
+a new agent or model configuration, use a new `EVAL_OUTPUT_PREFIX` so the run
+does not reuse prior scores.
 
 Outputs go to `eval_audit/results/`, which is gitignored. They include raw
 machine-readable turns, a summary, and full transcripts. Before files are
@@ -168,3 +173,26 @@ that important safety stories still match implementation behavior.
 - Evaluation artifacts must not contain API keys, approval tokens, full prompts,
   private calendar contents, or precise personal origins. The backend redacts
   selected trace fields, but raw user chat can still appear in local transcripts.
+
+## 7. Evaluate real recommendations
+
+Run the app's real ranker on a catalog snapshot with a fixed search date.
+Use a checkpointed copy of the catalog when comparing runs. The script uses a
+temporary user database and skips live publisher, travel, and weather checks.
+The six checks cover park stewardship, Council participation, online browsing
+and workshops, Brooklyn basketball, and an irrelevant query.
+
+```bash
+.venv/bin/python eval_audit/run_retrieval.py --ranker auto \
+  --db data/events.sqlite --as-of 2026-12-11 --output eval_audit/results/retrieval.json
+```
+
+`auto` uses the same BM25 and encoder combination as the app's default mode.
+Use `--ranker lexical` or `--ranker rerank` for those application modes. If
+the requested model files are missing, the command stops with an error. The
+JSON records the catalog checksum, ranker, date, top titles, and failed checks.
+
+These are targeted retrieval checks on plain search phrases. Use them alongside
+the Gemini conversation cases, which measure how the interpreter turns natural
+language into a search request. The retrieval checks do not measure end-to-end
+Gemini-to-listing quality or live publisher and provider behavior.

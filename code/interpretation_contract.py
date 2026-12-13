@@ -305,7 +305,7 @@ def _validate_control(raw):
     fields = {
         "reset_conversation": set(), "undo_calendar": set(), "redo_calendar": set(),
         "confirm_calendar": set(), "cancel": {"workflow"}, "set_tone": {"tone"},
-        "select_event": {"target"},
+        "select_event": {"target"}, "event_detail": {"target", "event_fact"},
         "continue_calendar": {"target", "end_time", "duration_minutes"},
         "continue_travel_weather": {"target", "origin", "method", "departure_time",
                                     "attendance", "destination", "event_fact"},
@@ -340,6 +340,7 @@ def _validate_control(raw):
         out[key] = value
     _require(op != "set_tone" or "tone" in out, "set_tone requires a tone")
     _require(op != "select_event" or "target" in out, "select_event requires a target")
+    _require(op != "event_detail" or "event_fact" in out, "event_detail requires a fact")
     if op == "continue_calendar":
         _require(len(out) == 2, "continue_calendar requires one answer")
     if op == "continue_travel_weather":

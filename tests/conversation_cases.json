@@ -2414,6 +2414,7 @@
           "user": "yes",
           "expect": {
             "actions": [
+              "control",
               "backend",
               "message",
               "clarify",
@@ -3415,6 +3416,138 @@
               "No action",
               "Cancelled"
             ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "saved-outdoors-flexible",
+      "tags": [
+        "search",
+        "profile-preferences"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "preferences": {
+          "setting": "outdoor",
+          "setting_enforcement": "prefer"
+        }
+      },
+      "turns": [
+        {
+          "user": "Find park cleanup events.",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "search_call_contains": {
+              "preferred_setting": "outdoor"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "saved-outdoors-required",
+      "tags": [
+        "search",
+        "profile-preferences"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "preferences": {
+          "setting": "outdoor",
+          "setting_enforcement": "only"
+        }
+      },
+      "turns": [
+        {
+          "user": "Find park cleanup events.",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "search_call_contains": {
+              "filters": {
+                "setting": "outdoor"
+              },
+              "preferred_setting": null
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "at-home-browse-overrides-in-person",
+      "tags": [
+        "search",
+        "profile-preferences"
+      ],
+      "heldout_paraphrase": true,
+      "initial_state": {
+        "preferences": {
+          "attendance_mode": "in_person",
+          "attendance_enforcement": "only"
+        }
+      },
+      "turns": [
+        {
+          "user": "What can I join without leaving home?",
+          "expect": {
+            "actions": [
+              "search"
+            ],
+            "state_contains": {"filters": {"attendance_mode": "online"}},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "filters_present": ["attendance_mode"],
+            "search_call_contains": {
+              "filters": {
+                "attendance_mode": "online"
+              }
+            }
           }
         }
       ]

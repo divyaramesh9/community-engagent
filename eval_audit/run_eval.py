@@ -15,7 +15,7 @@ Typical use (from the repo root, with the project venv):
   python eval_audit/run_eval.py --interpreter gemini --from-offline-failures \
       --max-model-calls 80 --delay 4
 
-  # 3. Full Gemini pass over all 64 cases (resumable if it stops early).
+  # 3. Full Gemini pass over all main cases (resumable if it stops early).
   python eval_audit/run_eval.py --interpreter gemini --all --max-model-calls 220 \
       --delay 4 --resume
 
@@ -67,7 +67,7 @@ DATASETS = {
 }
 OFFLINE_RESULTS = RESULTS_DIR / "offline_cases.json"
 UNAVAILABLE_PREFIX = "The language model is unavailable right now"
-# validate_dataset's dataset-size rules apply to the main 64-case suite only.
+# validate_dataset's dataset-size rules apply to the main suite only.
 _SIZE_RULES = ("expected 50-70 cases", "expected at least 15 multi-turn",
                "at least one held-out paraphrase")
 MAX_MODEL_CALLS_PER_TURN = 2
@@ -236,6 +236,7 @@ def run_case(case, interpreter, *, delay, secrets, is_live):
                 "status": status,
                 "actions": result["actions"],
                 "tools": result["tools"],
+                "search_calls": result["search_calls"],
                 "clarification": result["clarification"],
                 "model_calls": result["model_calls"],
                 "model_error": model_error,

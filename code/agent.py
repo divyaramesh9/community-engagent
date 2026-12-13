@@ -158,6 +158,25 @@ def _title_named_in(session, text):
     return next(iter(matches.values())) if len(matches) == 1 else None
 
 
+def _replacement_weekdays(text):
+    """An explicit 'any day except X' defines a fresh set of eligible days."""
+    match = re.search(r"\b(?:any|every|all) days?\b[^,;.!?]*?\b"
+                      r"(?:except(?: for)?|aside from|other than|but)\s+"
+                      r"([a-z /,&]+?)[.!?]*$", text.strip().casefold())
+    if not match:
+        return None
+    names = re.split(r"\s*(?:,\s*(?:and\s+)?|/|&|\band\b|\bor\b)\s*", match[1])
+    excluded = set()
+    for name in names:
+        token = name.strip().rstrip("s")
+        day = next((n for full, n in _DAY_NUMBERS.items()
+                    if len(token) >= 3 and full.startswith(token)), None)
+        if day is None:
+            return None
+        excluded.add(day)
+    return tuple(sorted(set(range(7)) - excluded))
+
+
 def _mentioned_weekdays(text):
     return {_DAY_NUMBERS[m.group(1).lower()] for m in _DAY_NAME.finditer(text or "")}
 
@@ -273,6 +292,8 @@ class Session:
     # displayed. They keep title/ID references resolvable for a few turns after
     # a newer search replaces the visible mapping.
     earlier_occurrences: list = field(default_factory=list)
+    last_event_fact: str | None = None
+    detail_card_target: str = ""
     selected_occurrence_id: int | None = None  # exact row most recently chosen in conversation/UI
     pending_calendar: dict | None = None   # unresolved proposal state; no private details in snapshot
     pending_preview: dict | None = None    # preview_id/action only; never an approval token
@@ -306,6 +327,7 @@ class Session:
             "last_event_count": len(self.last_event_ids),
             # Whether an event is currently selected (no publisher content):
             # lets the model pass "that"/"there"/"it" through as the target.
+            "last_event_fact": self.last_event_fact,
             "has_selected_event": self.selected_occurrence_id is not None,
             "pending_calendar_state": (
                 self.pending_calendar.get("state") if self.pending_calendar else None),
@@ -420,16 +442,99 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         session.last_occurrences = []
         session.earlier_occurrences = []
         session.selected_occurrence_id = None
+        session.last_event_fact = None
+        session.detail_card_target = ""
         session.history = []
         session.tone = "neutral"
 
     def _dispatch(self, session, text, trace):
+        # Answer common card questions directly, including during unrelated workflows.
+        words = _plain_lower(text).strip(" ?!.")
+        correction = re.fullmatch(
+            r"(?:(?:sorry|actually)[, ]+)?(?:i (?:meant|mean) )?(?:the )?"
+            r"(\w+) (?:event|result|listing|card|one)(?: instead)?", words)
+        if session.last_event_fact and correction:
+            target = correction[1] + " event"
+            if _event_position_reference(target) is not None:
+                return self._execute_control(session, {"operation": "event_detail", "target": target,
+                                                       "event_fact": session.last_event_fact}, trace)
+        restatement = re.fullmatch(
+            r"(?:i (?:was asking|asked) about|i meant) (?:the |its )?"
+            r"(start time|location|address|duration)", words)
+        if session.last_event_fact and restatement:
+            fact = {"start time": "start", "address": "location"}.get(restatement[1], restatement[1])
+            return self._execute_control(session, {"operation": "event_detail", "event_fact": fact}, trace)
+        location = re.fullmatch(
+            r"(?:where is|where's) (it|the event|the \w+ event)(?: located)?"
+            r"(?:[?,. ]+and (how long (?:would|will|does) it take(?: me)? to get there))?", words)
+        start = re.fullmatch(r"(?:wait,? )?what time does (?:the event|it)(?: i just added to my calendar)? start(?: again)?", words)
+        if location and location[1] not in {"it", "the event"} and not _event_position_reference(location[1]):
+            location = None
+        if session.last_occurrences and (location or start):
+            target = location[1] if location and _event_position_reference(location[1]) else ""
+            detail = self._execute_control(session, {"operation": "event_detail", "target": target,
+                                                     "event_fact": "location" if location else "start"}, trace)
+            if location and location[2]:
+                request = {"target": target or "that", "travel": True}
+                trip = self._handle_travel_weather(session, request, request["target"], trace)
+                return self._combine_responses([detail, trip], trace)
+            return detail
+        refinement = self._refinement_followup(session, text, trace)
+        if refinement is not None:
+            return refinement
         if self.offline_rules:
             return self._dispatch_offline(session, text, trace)
         interp = self._interpret(session, text, trace)
         if interp["action"] == "multi":
             return self._execute_multi(session, text, interp["tasks"], trace)
         return self._execute_interpretation(session, text, interp, trace)
+
+    def _refinement_followup(self, session, text, trace):
+        if not (session.query or session.last_occurrences or session.filters):
+            return None
+        words = _plain_lower(text).replace("’", "'").strip(" .!?")
+        pending = session.pending_clarification or {}
+        if pending.get("kind") == "replacement_day":
+            days = _mentioned_weekdays(words)
+            if words in {"any other day", "any other day is fine", "any other day is okay"}:
+                return self._search(session, trace)
+            if len(days) == 1 and _DAY_NAME.fullmatch(words):
+                return self._execute_interpretation(session, text, validate_interpretation({
+                    "action": "search", "filter_updates": {"weekdays": sorted(days)}
+                }), trace)
+        if pending.get("kind") == "travel_limit":
+            minutes = re.fullmatch(r"(?:under |within |about )?(\d{1,3})(?:\s*min(?:ute)?s?)?", words)
+            if minutes:
+                update = {"max_travel_minutes": int(minutes[1])}
+                return self._execute_interpretation(session, text, validate_interpretation(
+                    {"action": "search", "reset": False, "filter_updates": update}), trace)
+        if re.fullmatch(r"(?:(?:those|these|they|that|it)(?: are| is|'re|'s)? )?"
+                        r"(?:a (?:bit|little) (?:too )?|too )far(?: away)?", words):
+            question = "How many minutes would you like to travel at most?"
+            session.pending_clarification = {"kind": "travel_limit", "question": question}
+            return self._reply(question, trace=trace, needs_clarification=True)
+
+        days = _mentioned_weekdays(words)
+        if len(days) == 1 and re.fullmatch(
+                r"(?:actually[ ,]+)?(?:i (?:don't|do not) think )?(?:this )?"
+                r"(?:mon|tues|wednes|thurs|fri|satur|sun)day "
+                r"(?:doesn't work|does not work|won't work|works)(?: for me)?(?: anymore)?", words
+        ) and re.search(r"don't|do not|doesn't|does not|won't", words):
+            allowed = sorted(set(range(7)) - days)
+            removals = []
+            start = session.filters.get("date_from")
+            if start and start == session.filters.get("date_to") and date.fromisoformat(start).weekday() in days:
+                removals = ["date_from", "date_to"]
+            interp = validate_interpretation({
+                "action": "clarify", "clarify": "Which day works better, or is any other day okay?",
+                "filter_updates": {"weekdays": sorted(set(session.filters.get("weekdays") or allowed)
+                                                     - days) or allowed},
+                "remove_filters": removals,
+            })
+            response = self._execute_interpretation(session, text, interp, trace)
+            session.pending_clarification["kind"] = "replacement_day"
+            return response
+        return None
 
     def _dispatch_offline(self, session, text, trace):
         if is_tone_override_request(text):
@@ -622,6 +727,11 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
 
         # Apply state updates before deciding the action so a clarification
         # still preserves any constraints the user just supplied.
+        if interp["action"] == "search":
+            weekdays = _replacement_weekdays(text)
+            if weekdays:
+                interp["filter_updates"]["weekdays"] = weekdays
+                interp["remove_filters"].discard("weekdays")
         self._apply_search_state(session, text, interp)
 
         if interp["action"] == "clarify":
@@ -646,6 +756,45 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 return self._reply("There is no calendar preview waiting for confirmation.",
                                    trace=trace)
             return self._reply(CHAT_APPROVAL_MESSAGE, trace=trace, needs_clarification=True)
+        if operation == "event_detail":
+            target = command.get("target", "")
+            pending = session.pending_travel_weather or {}
+            if not target and session.detail_card_target:
+                target = session.detail_card_target
+            reference = {"target": target}
+            if not target and pending.get("event_id") is not None:
+                reference["event_id"] = pending["event_id"]
+            row, matches = self._resolve_occurrence(session, reference,
+                                                    candidates=session.last_occurrences)
+            fact = command["event_fact"]
+            session.last_event_fact = fact
+            session.detail_card_target = ""
+            if row is None and matches:
+                row = next((item for item in matches if item["event_id"] ==
+                            session.selected_occurrence_id), None)
+                if row is None and fact == "location":
+                    cards = {item.get("display_card_index") for item in matches}
+                    if len(cards) == 1 and None not in cards:
+                        session.detail_card_target = target
+                        places = {}
+                        for item in matches:
+                            place = (item.get("display_location") or item.get("street_address")
+                                     or item.get("venue_name") or item.get("location_text"))
+                            if place:
+                                places.setdefault(" ".join(place.casefold().split()), place)
+                        title = matches[0].get("title") or "This event"
+                        if places:
+                            return self._reply(f"{title} takes place at " + "; ".join(places.values())
+                                               + ".", trace=trace)
+                        return self._reply(f"{title} has no published location.", trace=trace)
+            if row is None:
+                session.detail_card_target = target
+                return self._reply("Which event and time on the results list do you mean?",
+                                   trace=trace, needs_clarification=True)
+            if not session.detail_card_target:
+                session.selected_occurrence_id = row["event_id"]
+            context = pending if row["event_id"] == pending.get("event_id") else {"event_id": row["event_id"]}
+            return self._pending_event_fact_response(session, context, "", trace, fact=fact)
         if operation == "select_event":
             occurrence, _ = self._resolve_occurrence(session, {"target": command["target"]})
             if occurrence is None:
@@ -1231,6 +1380,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             option["event_id"] for card in cards
             for option in (card["occurrences"] or [card])
         ]
+        session.last_event_fact = None
+        session.detail_card_target = ""
         if previous_ids != session.last_event_ids:
             session.selected_occurrence_id = None
             self._stash_superseded_occurrences(session)
