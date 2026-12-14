@@ -262,7 +262,6 @@ def main():
         "models": getattr(agent.interpreter, "models", None),
         "verify": not args.no_verify,
         "maps_key": bool(os.environ.get("GOOGLE_MAPS_API_KEY")),
-        "google_client_id": os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip() or None,
         "provider_outage_demo": args.simulate_provider_outage or None,
         "event_weather": agent.search_tools.include_event_weather,
         "startup_ms": startup_ms,

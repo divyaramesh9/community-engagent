@@ -46,7 +46,6 @@ In scope:
 - Occurrence-specific travel-duration and start-hour weather answers.
 - A private local calendar with exact previews and explicit confirmation.
   Event cards, saved events, and Today's picks can open the calendar dialog directly.
-- Optional browser-mediated Google Calendar mirroring.
 - Local operational visibility into catalog freshness and provider configuration.
 
 Out of scope:
@@ -236,7 +235,7 @@ flowchart LR
         PIN["Publisher/listing text: indirect prompt injection, hostile HTML-like text, changed events"]
         MIN["Model output: malformed JSON, unsupported actions, invented filters or IDs"]
         GIN["Provider output: errors, missing data, no route, forecast gaps"]
-        LEAK["Privacy exposure risk: keys, OAuth token, precise origins, private calendar details"]
+        LEAK["Privacy exposure risk: keys, precise origins, private calendar details"]
         HARM["Harmful-output risk: unsafe tone, fabricated facts, false approval or certainty"]
     end
 
@@ -251,7 +250,7 @@ flowchart LR
     end
 
     subgraph ASSETS["Assets to protect"]
-        KEYS["API keys and OAuth tokens"]
+        KEYS["API keys"]
         PREFS["Saved preferences and feedback"]
         CAL["Private local calendar"]
         CAT["Event catalog integrity"]
@@ -287,7 +286,7 @@ flowchart LR
 | Memory poisoning | Quoted or secondhand instructions appear to create durable preferences. | `PreferenceFeedbackWorkflow` requires explicit memory/settings/habitual wording from the user's own message; quoted text is stripped for strict/flexible borough reasoning; red-team cases check no write. | Determining intent in natural language remains imperfect, so clarification is preferred when enforcement is ambiguous. |
 | Unsafe tool use | Model invents filters, IDs, calendar operations, or provider arguments. | Closed schema validation, typed filters, occurrence resolution against server-side shown results, no direct SQL/database tool, bounded compound actions. | Backend validation limits supported behavior but cannot make an ambiguous natural-language reference unambiguous; it must ask. |
 | Calendar corruption or unauthorized write | Chat text, stale preview, replayed token, cross-chat/session action, or altered fields commit wrong data. | Exact preview, chat scoping, expiry, single-use server-side token, before/after equality check, duplicate detection, no public CRUD mutation endpoint. | Demo session/CSRF is not production auth; anyone with local access to the server process/database is outside the threat model. |
-| Privacy leakage | Keys, OAuth tokens, precise origins, or calendar details appear in logs, browser, model context, or responses. | Keys stay server-side; Google OAuth token stays in browser memory and is not stored by Python; traces redact origins/calendar text/secrets; model never receives calendar rows or approval tokens; evaluation output is scanned for keys. | Raw local chat transcripts can contain user-supplied private text. The demo lacks encrypted storage and production access control. |
+| Privacy leakage | Keys, precise origins, or calendar details appear in logs, browser, model context, or responses. | Keys stay server-side; traces redact origins/calendar text/secrets; model never receives calendar rows or approval tokens; evaluation output is scanned for keys. | Raw local chat transcripts can contain user-supplied private text. The demo lacks encrypted storage and production access control. |
 | Fabricated facts | Model or provider gap becomes an invented event, route, forecast, or cancellation claim. | Results come from catalog/backend tools; explicit status objects; null means unknown; deterministic message templates; source links validated; live verification when enabled. | Cached publisher or Gemini metadata can be wrong; verification is best-effort and can fail closed, reducing recall. |
 | Provider abuse or outage | Google/Gemini quota exhaustion, timeout, malformed responses, or rate limits. | Key/model rotation, per-turn interpretation cap, request timeouts, turn-level wait bounds, provider-error statuses, blocked repeated calls during a search, offline fallback. | Rotation does not create quota when keys share a project; live behavior still depends on external services. |
 | Frontend script injection | Publisher or user text is rendered as HTML/JS. | `textContent`/text nodes, HTTP(S)-only links, no third-party image hotlinks, restrictive media headers. | The self-contained frontend loads some third-party font/JavaScript libraries; a production deployment would need a stricter CSP and asset review. |
@@ -567,7 +566,7 @@ local process/session state is lost on restart.
 The frontend is a self-contained `code/static/index.html` served by the Python
 server. It supports multiple chats, event cards, Today's picks, preferences,
 feedback controls, a local calendar view, exact calendar previews, travel/weather
-states, source freshness, refresh status, and optional Google Calendar connection.
+states, source freshness, and refresh status.
 
 #### Main interactions
 
@@ -589,9 +588,6 @@ Important design choices:
   IDs so a user-initiated retry is idempotent.
 - Calendar confirmation is a distinct control bound to an exact preview, not a
   chat affirmation.
-- The Google Calendar OAuth token is held in browser memory and is not stored by
-  the Python server. Without the OAuth client ID, entries can still use prefilled
-  Google Calendar links.
 - Result cards retain backend order and occurrence references. Optional transit
   estimates and forecasts fill in on visible time slots without rebuilding the
   cards or changing the selection. The separate floating chat widget and the
@@ -620,9 +616,8 @@ Guardrails are not a single filter; they are layered controls:
    token, expiry, single use, mutation equality, and no chat approval.
 6. **Untrusted-content isolation:** publisher text is never instructions, never
    rendered as HTML, and never given tool authority.
-7. **Secret/privacy controls:** server-side keys, browser-memory OAuth token,
-   trace redaction, evaluation key scanning, and no calendar rows/approval tokens
-   in model context.
+7. **Secret/privacy controls:** server-side keys, trace redaction, evaluation
+   key scanning, and no calendar rows/approval tokens in model context.
 8. **Tone/style policy:** neutral consistent responses; direct persona/tone
    overrides do not alter application style.
 9. **Uncertainty controls:** missing values stay null/unknown; unsupported

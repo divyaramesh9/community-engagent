@@ -3,7 +3,7 @@
 A local, single-user web app for finding civic and community-engagement events
 across New York City's five boroughs. It combines a scraped public-event catalog,
 a conversational agent, saved preferences, feedback, a private local calendar,
-and optional travel/weather and Google Calendar integrations.
+and optional travel/weather integration.
 
 This is a COMS 4995 course demo, not a production multi-user service.
 
@@ -32,11 +32,6 @@ This is a COMS 4995 course demo, not a production multi-user service.
   removals, manual busy periods, and undo are conversational, but every write
   stops at an exact preview and must be committed through the Confirm control.
   Typing “yes” in chat is not approval.
-- **Optionally connects Google Calendar in the browser.** With
-  `GOOGLE_OAUTH_CLIENT_ID`, the UI can read primary-calendar events, copy
-  confirmed local changes to Google, and show Google conflicts. The Google
-  access token stays in browser memory. Without it, entries still offer
-  prefilled “Add to Google Calendar” links.
 - **Answers occurrence-specific travel and weather questions** when
   `GOOGLE_MAPS_API_KEY` is configured. Travel supports car, public transit,
   walking, and biking; weather is for the event's start hour. Missing routes,
@@ -157,11 +152,8 @@ Useful server flags:
 | `GEMINI_API_KEY`, `GEMINI_API_KEY_1`, `GEMINI_API_KEY_2`, …, or comma-separated `GEMINI_API_KEYS` | Enables the Gemini interpreter and optional scrape enrichment. Multiple keys are rotated on rate limits/invalid keys; use separate Google Cloud projects for independent quotas. | Normal chat reports that the interpreter is unavailable. Explicit offline mode still works for simple phrases. |
 | `GEMINI_INTERPRETER_MODELS` | Optional comma-separated Gemini model priority list. `GEMINI_INTERPRETER_MODEL` is the legacy single-model form. | Uses the built-in default model. |
 | `GOOGLE_MAPS_API_KEY` | Enables live Routes, Geocoding, and Weather lookups. The key needs those Google APIs enabled. | Travel/weather checks return explicit `missing_key` statuses. |
-| `GOOGLE_OAUTH_CLIENT_ID` | Enables the browser Google Calendar connection. Use a web OAuth client allowed on your local origin. This is a client ID, not a secret. | The app still has its local calendar and prefilled Google Calendar links. |
 
 Do not put Gemini or Google Maps keys in frontend code, the database, or git.
-The Google Calendar OAuth access token is requested in the browser and is not
-stored by the Python server.
 
 ## Refreshing event data
 
@@ -204,8 +196,8 @@ are resolved against server-side result state rather than transcript memory.
 When several rows match, the agent asks which one to use.
 
 Calendar changes always show an exact preview. Use the UI Confirm button to
-commit or Cancel to discard. The local calendar is authoritative inside the app;
-Google Calendar mirroring is optional and browser-mediated.
+commit or Cancel to discard. The calendar is local to the app and is not synced
+to any external calendar.
 
 ## Verification
 
@@ -270,6 +262,6 @@ see `docs/evaluation.md` before using it.
   any action. Calendar edits, including undo and redo, require UI confirmation.
 - Travel estimates are durations only, not turn-by-turn directions or arrive-by
   planning. Weather is only the returned forecast-hour interval.
-- Google Calendar synchronization is browser-only and best-effort; the local
-  SQLite calendar remains the app's durable calendar.
+- The calendar is local only; it does not sync with Google Calendar or other
+  external calendars.
 - Refresh scheduling is prepared as an example but not installed automatically.
