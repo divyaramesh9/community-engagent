@@ -8,6 +8,7 @@ filter the event's local start date, with both bounds inclusive.
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, ExitStack
+import day_times
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
 from html import unescape
@@ -58,6 +59,7 @@ class EventFilters:
     avoid_calendar_conflicts: bool = False
     max_precipitation_probability: float | None = None  # percentage, 0–100
     include_unknown_setting: bool = False
+    day_times: tuple = ()
 
 
 class VerificationDeadline(Exception):
@@ -580,6 +582,7 @@ def _validate_search_inputs(filters, limit):
         type(max_precipitation) not in (int, float) or not 0 <= max_precipitation <= 100
     ):
         raise ValueError("max_precipitation_probability must be a percentage from 0 to 100")
+    day_times.validate(filters.day_times)
     if filters.start_time_from and filters.start_time_to and filters.start_time_from > filters.start_time_to:
         raise ValueError("start_time_from must be on or before start_time_to")
     if filters.date_from and filters.date_to and filters.date_from > filters.date_to:
@@ -741,6 +744,8 @@ def search_events(
                 continue
             signature = event.pop("fingerprint", None)
             metadata = event.pop("metadata_json", None)
+            if filters.day_times and not day_times.matches(filters.day_times, event):
+                continue
             if filters.weekdays and date.fromisoformat(event["start_date"]).weekday() not in filters.weekdays:
                 continue
             if filters.start_time_from is not None or filters.start_time_to is not None:

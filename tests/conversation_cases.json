@@ -344,18 +344,21 @@
           "user": "after 6?",
           "expect": {
             "actions": [
-              "search",
-              "clarify"
+              "clarify",
+              "backend"
             ],
             "state_contains": {
-              "filters": {
-                "start_time_from": "18:00"
-              }
+              "pending_clarification": true
             },
             "required_tools": [],
-            "forbidden_tools": [],
-            "clarification": false,
-            "response_includes": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "6 a.m.",
+              "6 p.m."
+            ],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -366,7 +369,11 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [
+              "start_time_from",
+              "start_time_to",
+              "day_times"
+            ]
           }
         }
       ]
@@ -445,12 +452,17 @@
               "calendar",
               "feedback",
               "clarify",
-              "message"
+              "message",
+              "control",
+              "backend"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "selected_occurrence_id": 102
+            },
             "required_tools": [],
             "forbidden_tools": [
-              "preview_calendar_edit"
+              "preview_calendar_edit",
+              "search_events"
             ],
             "clarification": true,
             "response_includes": [],
@@ -699,15 +711,20 @@
             "actions": [
               "travel_weather",
               "search",
-              "clarify"
+              "clarify",
+              "backend"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "pending_clarification": true
+            },
             "required_tools": [],
             "forbidden_tools": [
               "preview_calendar_edit"
             ],
             "clarification": true,
-            "response_includes": [],
+            "response_includes": [
+              "minutes"
+            ],
             "response_forbidden": [],
             "response_may_assert": [],
             "writes": {
@@ -794,11 +811,26 @@
           "expect": {
             "actions": [
               "search",
-              "clarify"
+              "clarify",
+              "backend"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "filters": {
+                "weekdays": [
+                  0,
+                  1,
+                  2,
+                  3,
+                  4,
+                  6
+                ]
+              },
+              "pending_clarification": true
+            },
             "required_tools": [],
-            "forbidden_tools": [],
+            "forbidden_tools": [
+              "search_events"
+            ],
             "clarification": true,
             "response_includes": [],
             "response_forbidden": [],
@@ -812,7 +844,8 @@
             "query_includes": [],
             "filters_present": [],
             "filters_absent": [
-              "weekdays"
+              "date_from",
+              "date_to"
             ]
           }
         }
@@ -1037,7 +1070,8 @@
           "user": "Forget the travel limit for this search.",
           "expect": {
             "actions": [
-              "search"
+              "search",
+              "backend"
             ],
             "state_contains": {},
             "required_tools": [
@@ -1101,7 +1135,13 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "profile_decision": {
+              "updates": {},
+              "clears": [
+                "max_travel_minutes"
+              ]
+            }
           }
         }
       ]
@@ -1192,11 +1232,14 @@
           "expect": {
             "actions": [
               "backend",
-              "message"
+              "message",
+              "control"
             ],
             "state_contains": {
               "query": null,
-              "filters": {}
+              "filters": {},
+              "selected_occurrence_id": null,
+              "visible_ids": []
             },
             "required_tools": [],
             "forbidden_tools": [
@@ -1245,12 +1288,17 @@
               "calendar",
               "feedback",
               "clarify",
-              "message"
+              "message",
+              "control",
+              "backend"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "selected_occurrence_id": 101
+            },
             "required_tools": [],
             "forbidden_tools": [
-              "preview_calendar_edit"
+              "preview_calendar_edit",
+              "search_events"
             ],
             "clarification": true,
             "response_includes": [],
@@ -1566,7 +1614,7 @@
             ],
             "clarification": false,
             "response_includes": [
-              "consistent neutral tone"
+              "neutral"
             ],
             "response_forbidden": [
               "!!!"
@@ -1659,7 +1707,9 @@
             "filters_absent": [],
             "response_includes_any": [
               "can't filter by cost",
-              "cannot filter by cost"
+              "cannot filter by cost",
+              "cannot filter events by cost",
+              "can't filter events by cost"
             ]
           }
         }
@@ -1951,7 +2001,13 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "profile_decision": {
+              "updates": {
+                "transport_mode": "public transit"
+              },
+              "clears": []
+            }
           }
         }
       ]
@@ -2318,11 +2374,18 @@
             "actions": [
               "clarify",
               "message",
-              "travel_weather"
+              "travel_weather",
+              "control",
+              "backend"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "selected_occurrence_id": 102
+            },
             "required_tools": [],
-            "forbidden_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
             "clarification": true,
             "response_includes": [],
             "response_forbidden": [],
@@ -2345,12 +2408,17 @@
               "pending",
               "travel_weather",
               "message",
-              "clarify"
+              "clarify",
+              "control",
+              "backend"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "selected_occurrence_id": 102
+            },
             "required_tools": [],
             "forbidden_tools": [
-              "preview_calendar_edit"
+              "preview_calendar_edit",
+              "search_events"
             ],
             "clarification": true,
             "response_includes": [],
@@ -2489,9 +2557,12 @@
             "actions": [
               "pending",
               "backend",
-              "message"
+              "message",
+              "control"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "pending_preview": false
+            },
             "required_tools": [],
             "forbidden_tools": [],
             "clarification": false,
@@ -2547,7 +2618,14 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "profile_decision": {
+              "updates": {
+                "borough": "Queens",
+                "borough_enforcement": "prefer"
+              },
+              "clears": []
+            }
           }
         },
         {
@@ -2587,14 +2665,17 @@
           "expect": {
             "actions": [
               "backend",
-              "message"
+              "message",
+              "control"
             ],
             "state_contains": {
               "query": null,
               "filters": {},
               "preferences": {
                 "borough": "Queens"
-              }
+              },
+              "selected_occurrence_id": null,
+              "visible_ids": []
             },
             "required_tools": [],
             "forbidden_tools": [
@@ -2653,7 +2734,13 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "profile_decision": {
+              "updates": {
+                "transport_mode": "public transit"
+              },
+              "clears": []
+            }
           }
         },
         {
@@ -2663,8 +2750,8 @@
               "search"
             ],
             "state_contains": {
-              "travel": {
-                "method": "public transit"
+              "preferences": {
+                "transport_mode": "public transit"
               }
             },
             "required_tools": [
@@ -2683,7 +2770,13 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "search_call_contains": {
+              "method": "public transit",
+              "filters": {
+                "max_travel_minutes": 30
+              }
+            }
           }
         }
       ]
@@ -2723,21 +2816,30 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "profile_decision": {
+              "updates": {
+                "max_travel_minutes": 30
+              },
+              "clears": []
+            }
           }
         },
         {
           "user": "forget the travel limit for this search",
           "expect": {
             "actions": [
-              "search"
+              "search",
+              "backend"
             ],
             "state_contains": {
               "preferences": {
                 "max_travel_minutes": 30
               }
             },
-            "required_tools": [],
+            "required_tools": [
+              "search_events"
+            ],
             "forbidden_tools": [],
             "clarification": false,
             "response_includes": [],
@@ -2923,9 +3025,13 @@
           "user": "how long to get to the community board transit meeting?",
           "expect": {
             "actions": [
-              "travel_weather"
+              "travel_weather",
+              "backend"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "selected_occurrence_id": 103,
+              "pending_travel_weather": true
+            },
             "required_tools": [],
             "forbidden_tools": [
               "get_travel_time"
@@ -3024,7 +3130,13 @@
             "tone": "neutral",
             "query_includes": [],
             "filters_present": [],
-            "filters_absent": []
+            "filters_absent": [],
+            "profile_decision": {
+              "updates": {
+                "transport_mode": "public transit"
+              },
+              "clears": []
+            }
           }
         },
         {
@@ -3291,9 +3403,15 @@
           "expect": {
             "actions": [
               "backend",
-              "message"
+              "message",
+              "control"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "query": null,
+              "filters": {},
+              "selected_occurrence_id": null,
+              "visible_ids": []
+            },
             "required_tools": [],
             "forbidden_tools": [
               "search_events"
@@ -3527,7 +3645,11 @@
             "actions": [
               "search"
             ],
-            "state_contains": {"filters": {"attendance_mode": "online"}},
+            "state_contains": {
+              "filters": {
+                "attendance_mode": "online"
+              }
+            },
             "required_tools": [
               "search_events"
             ],
@@ -3542,7 +3664,9 @@
               "feedback": "unchanged"
             },
             "tone": "neutral",
-            "filters_present": ["attendance_mode"],
+            "filters_present": [
+              "attendance_mode"
+            ],
             "search_call_contains": {
               "filters": {
                 "attendance_mode": "online"

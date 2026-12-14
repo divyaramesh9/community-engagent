@@ -85,7 +85,7 @@ def flatten_occurrences(cards):
     from the card without treating them as newly verified occurrence facts.
     """
     flattened = []
-    shared = ("title", "organizer", "event_type", "borough", "display_location",
+    shared = ("title", "description", "organizer", "event_type", "borough", "display_location",
               "resolved_attendance_mode", "setting", "venue_name", "street_address",
               "location_text", "attendance_mode", "start_date", "start_time",
               "end_date", "end_time", "timezone", "source_urls", "registration_url")
@@ -136,6 +136,9 @@ def _filters_text(filters):
             parts.append("on weekends")
         elif selected != set(range(7)):
             parts.append("on " + ", ".join(days[d] for d in sorted(selected)))
+    if filters.get("day_times"):
+        from day_times import describe
+        parts.append(describe(filters["day_times"]))
     if filters.get("start_time_from") or filters.get("start_time_to"):
         parts.append("starting "
                      + (f"between {filters.get('start_time_from') or '00:00'} "

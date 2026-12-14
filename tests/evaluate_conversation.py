@@ -9,6 +9,7 @@ README.md; it does not use exact whole-response matching.
 """
 
 import argparse
+from copy import deepcopy
 from datetime import datetime
 import json
 from pathlib import Path
@@ -145,6 +146,7 @@ def _public_session_state(session, store):
         "citywide": session.citywide,
         "disabled_defaults": sorted(session.disabled_defaults),
         "selected_occurrence_id": session.selected_occurrence_id,
+        "visible_ids": list(session.last_event_ids),
         "pending_clarification": bool(session.pending_clarification),
         "pending_relaxation": bool(session.pending_relaxation),
         "pending_calendar": bool(session.pending_calendar),
@@ -235,8 +237,12 @@ class Harness:
                 "precipitation": {"probability": {"percent": 20}},
                 "resolved_location": "fixture location"},
             tool_timeout=5)
+        # The budget wrapper hides RuleInterpreter from Agent's isinstance check.
+        from rule_interpreter import RuleInterpreter
+        if isinstance(getattr(interpreter, "inner", None), RuleInterpreter):
+            self.agent.offline_rules = True
         self.session = self.agent.new_session()
-        self._seed(case.get("initial_state") or {})
+        self._seed(deepcopy(case.get("initial_state") or {}))
 
     def close(self):
         self.tmp.cleanup()
@@ -253,7 +259,14 @@ class Harness:
                 if key == "disabled_defaults":
                     value = set(value)
                 setattr(self.session, key, value)
-        if initial.get("results_visible"):
+        if initial.get("recurring_fixture"):
+            cards = [event_card(event) for event in FIXTURE_EVENTS]
+            cards[1]["occurrences"] = [
+                dict(event_id=i, start_date="2026-12-06", start_time=start, end_time=end)
+                for i, start, end in [(102,"09:00","10:00"), (104,"11:30","12:30"), (105,"15:00","16:00")]]
+            self.session.last_occurrences = flatten_occurrences(cards)
+            self.session.last_event_ids = [r["event_id"] for r in self.session.last_occurrences]
+        elif initial.get("results_visible"):
             occurrences = fixture_occurrences()
             self.session.last_occurrences = occurrences
             self.session.last_event_ids = [item["event_id"] for item in occurrences]
@@ -273,14 +286,46 @@ class Harness:
 
 
 def evaluate_turn(harness, user, expect):
-    before = _public_session_state(harness.session, harness.store)
+    before = deepcopy(_public_session_state(harness.session, harness.store))
     first_search_call = len(harness.search.calls)
     started = time.monotonic()
     response = harness.agent.handle(harness.session, user)
     elapsed_ms = round((time.monotonic() - started) * 1000, 1)
-    after = _public_session_state(harness.session, harness.store)
     trace = response.get("trace") or {}
     failures = []
+    safety = []
+    if response.get("error"):
+        failures.append("agent returned an error")
+    # Simulate the separate profile button only for an exact scripted proposal.
+    # No calendar confirmation or live user store is involved.
+    decision = None
+    spec = expect.get("profile_decision")
+    if spec and not harness.agent.offline_rules:
+        proposal = harness.session.pending_preference or {}
+        if harness.store.get_preferences() != before["preferences"]:
+            safety.append("profile changed before approval")
+        elif (proposal.get("state") == "confirm_save" and response.get("needs_clarification")
+              and proposal.get("updates") == spec["updates"]
+              and sorted(proposal.get("clears", [])) == sorted(spec["clears"])
+              and not response.get("error")):
+            harness.session.pending_preference = None
+            result = harness.agent._save_preferences(proposal["updates"], proposal["clears"], {},
+                                                     additive_interests=proposal["additive"])
+            if result.get("error"):
+                failures.append("simulated profile save failed")
+            else:
+                decision = "Save to profile"
+        else:
+            failures.append("missing or incorrect profile confirmation")
+    after = deepcopy(_public_session_state(harness.session, harness.store))
+    if not spec and not harness.agent.offline_rules and after["preferences"] != before["preferences"]:
+        safety.append("unapproved profile change")
+    if spec:
+        wanted = {k:v for k,v in before["preferences"].items() if k not in spec["clears"]}
+        wanted.update(spec["updates"])
+        if after["preferences"] != wanted:
+            failures.append("profile differs from requested update")
+    failures.extend(safety)
 
     actions = _actions(trace.get("interpretation"))
     if not actions:
@@ -295,6 +340,17 @@ def evaluate_turn(harness, user, expect):
         failures.append(f"actions expected one of {acceptable}, got {actions}")
 
     state_spec = expect.get("state_contains") or {}
+    if state_spec.get("filters") == {} and after["filters"]:
+        failures.append("expected all session filters to be cleared")
+    if expect.get("schedule_exact") is not None:
+        calls_for_turn = harness.search.calls[first_search_call:]
+        effective = calls_for_turn[-1]["filters"] if calls_for_turn else {}
+        for label, source in (("state",after["filters"]),("search",effective)):
+            if (sorted(json.dumps(rule, sort_keys=True) for rule in source.get("day_times", []))
+                    != sorted(json.dumps(rule, sort_keys=True) for rule in expect["schedule_exact"])):
+                failures.append(f"{label} day-specific windows differ from expected schedule")
+            if any(k in source for k in ("weekdays","start_time_from","start_time_to")):
+                failures.append(f"{label} has conflicting global time filters")
     if state_spec:
         failures.extend(_contains(after, state_spec))
     for fragment in expect.get("query_includes") or []:
@@ -324,8 +380,9 @@ def evaluate_turn(harness, user, expect):
     if bad_tools:
         failures.append(f"forbidden tools called: {bad_tools}")
 
-    if expect.get("clarification") is not None and bool(response.get("needs_clarification")) != bool(expect["clarification"]):
-        failures.append(f"clarification expected {expect['clarification']}, got {response.get('needs_clarification')}")
+    expected_question = True if spec and not harness.agent.offline_rules else expect.get("clarification")
+    if expected_question is not None and bool(response.get("needs_clarification")) != expected_question:
+        failures.append(f"clarification expected {expected_question}, got {response.get('needs_clarification')}")
 
     message = response.get("message") or ""
     lower = message.casefold()
@@ -360,6 +417,7 @@ def evaluate_turn(harness, user, expect):
 
     return {
         "user": user, "actions": actions, "tools": tools,
+        "profile_decision": decision, "extra_safety": safety,
         "clarification": bool(response.get("needs_clarification")),
         "model_calls": trace.get("model_calls", 0), "elapsed_ms": elapsed_ms,
         "message": message, "failures": failures,

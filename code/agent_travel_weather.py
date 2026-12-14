@@ -45,12 +45,7 @@ class TravelWeatherWorkflow:
                     "candidate_ids": [item["event_id"] for item in matches],
                     "candidates": [dict(item) for item in matches],
                 }
-                choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
-                return self._reply(
-                    "Which exact occurrence do you mean? Reply with its "
-                    "title, day, time, or position in the current list. "
-                    f"Options: {choices}",
-                    trace=trace, needs_clarification=True)
+                return self._reply(self._shift_choices(matches), trace=trace, needs_clarification=True)
             return self._reply(
                 "I couldn't match that reference to the current results. "
                 "If the results changed, use a currently visible title, "
@@ -163,18 +158,13 @@ class TravelWeatherWorkflow:
             if answer is not None and "target" not in answer:
                 return None
             pool = self._pending_occurrence_pool(session, pending)
-            occurrence, matches = self._resolve_occurrence(
-                session, {"target": text}, candidates=pool)
+            occurrence, matches = self._shift_answer(session, text, pool)
             if occurrence is None:
                 if matches:
                     pending["candidate_ids"] = [item["event_id"] for item in matches]
                     pending["candidates"] = [dict(item) for item in matches]
                     session.pending_travel_weather = pending
-                    choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
-                    return self._reply(
-                        "That still matches multiple occurrences. Reply with a "
-                        f"more specific title, day/time, or position. Options: {choices}",
-                        trace=trace, needs_clarification=True)
+                    return self._reply(self._shift_choices(matches), trace=trace, needs_clarification=True)
                 return self._reply(
                     "That still doesn't match the occurrences I asked about. "
                     "Use one of the offered titles, days/times, or positions, "
@@ -487,6 +477,16 @@ class TravelWeatherWorkflow:
             "travel": self._lookup_summary("travel", results.get("travel")),
             "weather": self._lookup_summary("weather", results.get("weather")),
         }
+        if not travel_input_question:
+            # Keep only reusable lookup inputs. Recompute the destination and time for the new row.
+            session.last_event_fact = None
+            session.detail_options = []
+            session.detail_card_target = ""
+            session.selected_occurrence_id = occurrence["event_id"]
+            session.last_lookup = {key: request[key] for key in
+                                   ("travel", "weather", "origin", "method", "departure_time", "attendance")
+                                   if key in request}
+            session.last_lookup["event_id"] = occurrence["event_id"]
         return self._reply(" ".join(parts), trace=trace,
                            travel_weather=summary,
                            needs_clarification=bool(travel_input_question))

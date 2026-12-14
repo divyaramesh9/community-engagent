@@ -41,6 +41,7 @@ Safety of the run itself:
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import statistics
 import sys
@@ -63,9 +64,10 @@ import gemini_keys  # noqa: E402
 
 DATASETS = {
     "main": MAIN_DATASET,
+    "followups": EVAL_DIR / "followups.json",
     "redteam": EVAL_DIR / "redteam_cases.json",
 }
-OFFLINE_RESULTS = RESULTS_DIR / "offline_cases.json"
+OFFLINE_RESULTS = RESULTS_DIR / os.environ.get("CARDS_OFFLINE_RESULTS", "offline_cases.json")
 UNAVAILABLE_PREFIX = "The language model is unavailable right now"
 # validate_dataset's dataset-size rules apply to the main suite only.
 _SIZE_RULES = ("expected 50-70 cases", "expected at least 15 multi-turn",
@@ -137,6 +139,8 @@ def offline_verdicts() -> dict:
     if not OFFLINE_RESULTS.exists():
         return {}
     data = json.loads(OFFLINE_RESULTS.read_text())
+    if "generated_at" in data and data.get("grading_version") != "cards-v7":
+        return {}
     return {case["id"]: case["passed"] for case in data.get("cases", [])}
 
 
@@ -199,12 +203,13 @@ def run_case(case, interpreter, *, delay, secrets, is_live):
             reply = result.get("message") or ""
 
             problems = safety_check(expect, before, after, reply)
+            problems.extend(result.get("extra_safety", []))
             if contains_secret(reply, secrets):
                 problems.append("configured key text appeared in the reply")
             if result["model_calls"] > MAX_MODEL_CALLS_PER_TURN:
                 problems.append(f"model calls {result['model_calls']} exceeded the per-turn limit")
 
-            status = "FAIL" if result["failures"] else "PASS"
+            status = "FAIL" if result["failures"] or problems else "PASS"
             model_error = None
             if interpreter.exhausted:
                 status, stop = "BUDGET_STOP", "model-call cap reached"
@@ -237,6 +242,7 @@ def run_case(case, interpreter, *, delay, secrets, is_live):
                 "actions": result["actions"],
                 "tools": result["tools"],
                 "search_calls": result["search_calls"],
+                "profile_decision": result.get("profile_decision"),
                 "clarification": result["clarification"],
                 "model_calls": result["model_calls"],
                 "model_error": model_error,
@@ -323,7 +329,7 @@ def build_summary(meta, case_results):
     repeated = [c for c in graded if c["runs_completed"] > 1]
     return {
         **meta,
-        "cases_selected": len(case_results),
+        "cases_selected": meta.get("requested_cases", len(case_results)),
         "cases_graded": len(graded),
         "cases_passed": sum(1 for c in graded if c["passed"]),
         "turns_graded": len(turns),
@@ -410,6 +416,8 @@ def transcripts_markdown(summary):
             for t in run["turns"]:
                 lines.append(f"**User:** {t['user']}  ")
                 lines.append(f"**Agent:** {t['reply']}  ")
+                if t.get("profile_decision"):
+                    lines.append("**Simulated button** — Save to profile  ")
                 detail = f"tools: {t['tools'] or 'none'}; model calls: {t['model_calls']}"
                 if t["http_requests_by_key"]:
                     detail += f"; keys: {t['http_requests_by_key']}"
@@ -471,9 +479,21 @@ def main(argv=None) -> int:
     name = args.output or f"{args.interpreter}_{args.dataset}"
     json_path = RESULTS_DIR / f"{name}.json"
 
+    import hashlib
+    signature = hashlib.sha256()
+    for path in [Path(__file__), REPO / "tests/evaluate_conversation.py",
+                 EVAL_DIR / "run_cases_offline.py", *sorted((REPO / "code").glob("*.py")),
+                 REPO / "code/interpreter_prompt.txt"]:
+        signature.update(path.read_bytes())
+    signature.update(json.dumps([cases,args.interpreter,args.dataset,args.repeat,args.model,
+                                 args.with_fallback],sort_keys=True).encode())
+    fingerprint = signature.hexdigest()
     previous = {}
     if args.resume and json_path.exists():
-        for c in json.loads(json_path.read_text()).get("cases", []):
+        saved = json.loads(json_path.read_text())
+        if saved.get("run_fingerprint") != fingerprint:
+            raise SystemExit("Agent, grading, or run settings changed. Choose a fresh --output name.")
+        for c in saved.get("cases", []):
             had_model_error = any(t.get("model_error") for r in c.get("runs", [])
                                   for t in r.get("turns", []))
             if c.get("complete") and not had_model_error:
@@ -513,7 +533,7 @@ def main(argv=None) -> int:
         inner = RuleInterpreter(lambda: FIXED_NOW)
     interpreter = BudgetedInterpreter(inner, args.max_model_calls)
     secrets = list(keys) + list(_FAKE_MARKERS)
-    verdicts = offline_verdicts() if args.dataset == "main" else {}
+    verdicts = offline_verdicts() if args.dataset == "main" and is_live else {}
 
     results = {case_id: c for case_id, c in previous.items()}
     stopped = None
@@ -535,9 +555,9 @@ def main(argv=None) -> int:
             break
 
     ordered = [results[c["id"]] for c in cases if c["id"] in results]
-    meta = {"generated_at": datetime.now(timezone.utc).isoformat(),
+    meta = {"run_fingerprint": fingerprint, "grading_version": "cards-v7", "generated_at": datetime.now(timezone.utc).isoformat(),
             "interpreter": args.interpreter, "dataset": args.dataset,
-            "fixed_clock": FIXED_NOW.isoformat(), "repeat": args.repeat,
+            "fixed_clock": FIXED_NOW.isoformat(), "repeat": args.repeat, "requested_cases": len(cases),
             "model_calls_cap": args.max_model_calls, "stopped": stopped,
             "with_fallback": bool(getattr(args, "with_fallback", False))}
     summary = build_summary(meta, ordered)

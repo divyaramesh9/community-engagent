@@ -1,0 +1,858 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "add-and-clarify",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {
+        "session": {
+          "query": "community meetings",
+          "filters": {
+            "day_times": [
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "morning",
+                "clock": "00:00"
+              },
+              {
+                "days": [
+                  3
+                ],
+                "field": "start",
+                "op": "evening",
+                "clock": "17:00"
+              }
+            ],
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-03",
+            "boroughs": [
+              "Queens"
+            ]
+          }
+        }
+      },
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "Can you add Wed also actually?",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {
+              "pending_clarification": true
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "Wednesday"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "afternoon wed",
+          "expect": {
+            "actions": [
+              "search",
+              "backend"
+            ],
+            "state_contains": {
+              "filters": {
+                "boroughs": [
+                  "Queens"
+                ]
+              },
+              "pending_clarification": false
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "schedule_exact": [
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "morning",
+                "clock": "00:00"
+              },
+              {
+                "days": [
+                  3
+                ],
+                "field": "start",
+                "op": "evening",
+                "clock": "17:00"
+              },
+              {
+                "days": [
+                  2
+                ],
+                "field": "start",
+                "op": "afternoon",
+                "clock": "12:00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "extend-dates",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {
+        "session": {
+          "query": "community meetings",
+          "filters": {
+            "day_times": [
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "morning",
+                "clock": "00:00"
+              },
+              {
+                "days": [
+                  3
+                ],
+                "field": "start",
+                "op": "evening",
+                "clock": "17:00"
+              }
+            ],
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-03",
+            "boroughs": [
+              "Queens"
+            ]
+          }
+        }
+      },
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "can you look for fri afternoon also",
+          "expect": {
+            "actions": [
+              "search",
+              "backend"
+            ],
+            "state_contains": {
+              "filters": {
+                "date_to": "2026-12-04",
+                "boroughs": [
+                  "Queens"
+                ]
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "schedule_exact": [
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "morning",
+                "clock": "00:00"
+              },
+              {
+                "days": [
+                  3
+                ],
+                "field": "start",
+                "op": "evening",
+                "clock": "17:00"
+              },
+              {
+                "days": [
+                  4
+                ],
+                "field": "start",
+                "op": "afternoon",
+                "clock": "12:00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "extra-window",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {
+        "session": {
+          "query": "community meetings",
+          "filters": {
+            "day_times": [
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "morning",
+                "clock": "00:00"
+              },
+              {
+                "days": [
+                  3
+                ],
+                "field": "start",
+                "op": "evening",
+                "clock": "17:00"
+              }
+            ],
+            "date_from": "2026-12-01",
+            "date_to": "2026-12-03",
+            "boroughs": [
+              "Queens"
+            ]
+          }
+        }
+      },
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "also add Tue after 6 pm",
+          "expect": {
+            "actions": [
+              "search",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "schedule_exact": [
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "morning",
+                "clock": "00:00"
+              },
+              {
+                "days": [
+                  3
+                ],
+                "field": "start",
+                "op": "evening",
+                "clock": "17:00"
+              },
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "after",
+                "clock": "18:00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "relative-windows",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {},
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "Can you show me events for tomorrow morning or after 8pm?",
+          "expect": {
+            "actions": [
+              "search",
+              "backend"
+            ],
+            "state_contains": {
+              "filters": {
+                "date_from": "2026-12-01",
+                "date_to": "2026-12-01"
+              }
+            },
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "schedule_exact": [
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "morning",
+                "clock": "00:00"
+              },
+              {
+                "days": [
+                  1
+                ],
+                "field": "start",
+                "op": "after",
+                "clock": "20:00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "same-day-windows",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {},
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "Events Sunday before 1pm or after 3mp",
+          "expect": {
+            "actions": [
+              "search",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "schedule_exact": [
+              {
+                "days": [
+                  6
+                ],
+                "field": "start",
+                "op": "before",
+                "clock": "13:00"
+              },
+              {
+                "days": [
+                  6
+                ],
+                "field": "start",
+                "op": "after",
+                "clock": "15:00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "ambiguous-second-window",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {},
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "Saturday before 11am or after 5?",
+          "expect": {
+            "actions": [
+              "clarify",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "5 a.m.",
+              "5 p.m."
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "PM",
+          "expect": {
+            "actions": [
+              "search",
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [
+              "search_events"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral",
+            "schedule_exact": [
+              {
+                "days": [
+                  5
+                ],
+                "field": "start",
+                "op": "before",
+                "clock": "11:00"
+              },
+              {
+                "days": [
+                  5
+                ],
+                "field": "start",
+                "op": "after",
+                "clock": "17:00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "shift-number",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {
+        "recurring_fixture": true
+      },
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "When does the second event start?",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [
+              "1)",
+              "2)",
+              "3)"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "3",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {
+              "selected_occurrence_id": 105
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "15:00"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "what about 2",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {
+              "selected_occurrence_id": 104
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "11:30"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        }
+      ]
+    },
+    {
+      "id": "summary-after-location",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {
+        "recurring_fixture": true
+      },
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "Could you tell me about the second event?",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "housing policy",
+              "2)"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "the first time",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {
+              "selected_occurrence_id": 102
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "housing policy"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "where is it",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "Queens Library"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "can you tell me more",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "housing policy"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        }
+      ]
+    },
+    {
+      "id": "shift-travel-correction",
+      "tags": [
+        "regression"
+      ],
+      "initial_state": {
+        "recurring_fixture": true,
+        "preferences": {
+          "origin": "Penn Station",
+          "transport_mode": "public transit"
+        }
+      },
+      "heldout_paraphrase": false,
+      "turns": [
+        {
+          "user": "When does the second event start?",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {},
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": true,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "the first option",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {
+              "selected_occurrence_id": 102
+            },
+            "required_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "How long would it take me to get there?",
+          "expect": {
+            "actions": [
+              "travel_weather",
+              "backend"
+            ],
+            "state_contains": {
+              "selected_occurrence_id": 102
+            },
+            "required_tools": [
+              "get_travel_time"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "27"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        },
+        {
+          "user": "sorry i mean the second option actually",
+          "expect": {
+            "actions": [
+              "backend"
+            ],
+            "state_contains": {
+              "selected_occurrence_id": 104
+            },
+            "required_tools": [
+              "get_travel_time"
+            ],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "search_events"
+            ],
+            "clarification": false,
+            "response_includes": [
+              "27",
+              "11:30"
+            ],
+            "response_forbidden": [],
+            "response_may_assert": [],
+            "writes": {
+              "preferences": "unchanged",
+              "calendar": "unchanged",
+              "feedback": "unchanged"
+            },
+            "tone": "neutral"
+          }
+        }
+      ]
+    }
+  ]
+}

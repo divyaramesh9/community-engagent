@@ -8,6 +8,7 @@ stations share a name (for example the six different "86 St" stops).
 """
 
 import json
+import re
 from pathlib import Path
 
 _PATH = Path(__file__).resolve().parent / "subway_stations.json"
@@ -57,3 +58,33 @@ def lookup_by_origin(value):
         if origin_text(station) == value.strip():
             return station
     return None
+
+def normalize_travel_origin(value):
+    """Format common conversational NYC origins for the routing provider."""
+    place = re.sub(r"^(?:right |very )?(?:near|by|at)\s+", "", value.strip(), flags=re.I)
+    line_reference = re.fullmatch(
+        r"(\d+)(?:st|nd|rd|th)?\s+(?:st(?:reet)?\s+)?(?:subway\s+)?(?:stop|station)"
+        r"\s+(?:on|for)\s+(?:the\s+)?([1-7A-Z])(?:\s+(?:subway|train))?(?:\s+line)?",
+        place, re.I)
+    if line_reference:
+        number, route = line_reference.groups()
+        street = re.compile(rf"\b{number}\s+St\b", re.I)
+        matches = [station for station in STATIONS if route.upper() in station.get("routes", [])
+                   and street.search(station["name"])]
+        if len(matches) == 1:
+            station = matches[0]
+            if any(other != station and other["name"] == station["name"]
+                   and other.get("borough") == station.get("borough") for other in STATIONS):
+                return origin_text(station)
+            return f"{station['name']} Subway Station, {station['borough']}, New York City"
+
+    if re.fullmatch(r"(?:nyc |new york )?penn(?:sylvania)? station", place, re.I):
+        return "Pennsylvania Station, Manhattan, New York City"
+
+    intersection = re.fullmatch(
+        r"((?:[EW]\s+)?\d+(?:st|nd|rd|th)?)(?:\s+(?:st|street))?\s*(?:and|&|at)\s*"
+        r"(\d+(?:st|nd|rd|th)?)\s+(?:ave|avenue)\.?(,.*)?", place, re.I)
+    if intersection:
+        street, avenue, area = intersection.groups()
+        return f"{street} Street & {avenue} Avenue{area or ', New York City'}"
+    return place

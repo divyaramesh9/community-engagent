@@ -30,6 +30,7 @@ from event_retrieval import (
 from scrape_events import live_source_verifier
 import calendar_approval
 from user_db import UserStore
+from subway_stations import normalize_travel_origin
 
 
 search_stage_reporter = ContextVar("search_stage_reporter", default=None)
@@ -41,6 +42,7 @@ RELAXABLE_FILTERS = (
     ("location requirement", ("location",)),
     ("date range", ("date_from", "date_to")),
     ("days of the week", ("weekdays",)),
+    ("day-specific schedule", ("day_times",)),
     ("start-time window", ("start_time_from", "start_time_to")),
     ("attendance requirement", ("attendance_mode",)),
     ("indoor or outdoor requirement", ("setting", "include_unknown_setting")),
@@ -707,7 +709,7 @@ def get_travel_time(
 ) -> dict:
     """Estimate travel duration in minutes. Optional offset-aware times are a
     departure or, for public transit only, an arrival target."""
-    origin = location_text(origin, "origin")
+    origin = normalize_travel_origin(location_text(origin, "origin"))
     destination = location_text(destination, "destination")
     method = travel_method(method)
     mode = TRAVEL_MODES[method]
@@ -733,6 +735,8 @@ def get_travel_time(
         body["departureTime"] = departure.astimezone(timezone.utc).isoformat()
     if use_arrival:
         body["arrivalTime"] = arrival.astimezone(timezone.utc).isoformat()
+    if os.environ.get("ENGAGENT_ROUTE_DEBUG") == "1":
+        print("ROUTE DEBUG", json.dumps(body, ensure_ascii=False), flush=True)
     response = request_json(
         "https://routes.googleapis.com/directions/v2:computeRoutes",
         headers={

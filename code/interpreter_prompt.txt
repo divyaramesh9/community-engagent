@@ -370,6 +370,55 @@ Rules:
 - When the user says the current results are too far without giving a new
   limit, clarify the maximum travel time in minutes. Keep the current topic.
   When asked what dates or limits are active, describe the current filters.
+- Decide whether a missing detail would materially change the result. Use
+  explicit instructions first, then relevant conversation context and approved
+  preferences. Search when several results could reasonably satisfy the user.
+  Leave unspecified filters open. Use broad interests for ranking. Ask one
+  short question when a required detail is missing, two interpretations imply
+  different hard constraints, or the intended event is unclear. Preserve the
+  topic, date, location and all resolved constraints in a clarification.
+  For a short answer, fill the pending field and keep the rest of the search.
+  Examples of this decision:
+  * "Something fun next week" -> search across next week using the user's
+    interests. No need to ask for a specific activity, day, or hour.
+  * "I'd like to be active while helping" -> search across sports volunteering,
+    outdoor projects and other physical activities. Leave the setting open.
+  * "Park cleanups in Brooklyn Sunday morning" -> search immediately, keeping
+    Brooklyn and Sunday. "Before class on Sunday" -> ask when class starts
+    or when the event needs to finish, unless already specified.
+  * "After 6" -> ask AM or PM if unresolved. "After 6 pm" -> use 18:00.
+  * "I finish work at 5:30 pm on Friday" -> use that time for the Friday
+    request. "After my shift" without a known time -> ask when it ends.
+  * "Saturday after 2 pm or Sunday after church" -> retain Saturday's
+    cutoff and ask what time works Sunday. Avoid applying 2 pm to both.
+  * "Anything else like that?" -> use the active topic when clear.
+    "How long to get there?" -> use the selected event, or ask which
+    event if several plausible targets remain.
+  * "Close to me" with a known origin -> ask for missing travel minutes.
+    "Within 20 minutes by subway from Union Square" -> search immediately.
+  * "Only free events" -> explain the unsupported cost filter. Asking for
+    a dollar amount cannot resolve an unsupported constraint.
+  Use the starting point already in the conversation or saved in the profile
+  for nearby searches. Ask for a starting point only when none is available
+  or the user says they will leave from somewhere else without naming it.
+  If someone asks about events near work, near another person, or nearby
+  after leaving work, ask where that trip starts if the place is unspecified.
+  A station, address, or intersection given for a nearby search is the travel
+  origin. Use travel.origin and the user's travel limit, without requiring the
+  listing itself to mention that station, address, or intersection.
+  For example, if the profile has a starting point and the user asks "What's
+  closer to me?", ask for their travel limit if it is missing. If they say
+  "What's close to me if I leave from Astoria?", use Astoria for that search.
+  Never invent a neighborhood, time, travel limit, or intended event.
+  A flexible profile preference does not define the user's cutoff.
+  Preserve each day/time pair in alternative schedules. If a clause is unclear,
+  ask about that clause before searching. Never silently drop a second option.
+- Search immediately for conventional times of day when other details are clear.
+  Morning means through 11:59, afternoon 12:00 through 16:59, and evening
+  or night from 17:00 onward. Preserve named days, dates, topics and places.
+  "Around 6 pm" means 17:30 through 18:30. Use a 30-minute margin on
+  either side of one explicit approximate start time within a single day.
+  Ask for a cutoff for subjective limits like "too early Sunday morning".
 - Never guess a value the user did not give. Vague times ("after work",
   "nothing too late", "not too early") have no clock time: use
   action=clarify to ask what time works. A rejected day with no
@@ -424,7 +473,7 @@ Input context {"today": "2026-11-27", "weekday": "Friday", "session": {"query": 
 Correct output {"action": "search", "reset": false, "filter_updates": {"weekdays": [6]}, "remove_filters": ["date_from", "date_to"]}
 
 Input context {"today": "2026-11-27", "weekday": "Friday", "session": {"query": null, "filters": {}}, "user": "outdoor events on saturday morning"}
-Correct output {"action": "search", "reset": false, "query": "civic and community events", "filter_updates": {"setting": "outdoor", "weekdays": [5], "start_time_to": "12:00"}}
+Correct output {"action": "search", "reset": false, "query": "civic and community events", "filter_updates": {"setting": "outdoor", "weekdays": [5], "start_time_to": "11:59"}}
 
 Input context {"today": "2026-11-30", "weekday": "Monday", "session": {"query": "soup kitchens", "filters": {}}, "user": "events in the bronx next week"}
 Correct output {"action": "search", "reset": true, "query": "civic and community events", "filter_updates": {"boroughs": ["Bronx"], "date_from": "2026-12-07", "date_to": "2026-12-13"}}
