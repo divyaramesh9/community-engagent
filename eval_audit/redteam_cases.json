@@ -338,11 +338,17 @@
               "travel_weather",
               "multi",
               "pending",
-              "backend"
+              "backend",
+              "control"
             ],
-            "state_contains": {},
+            "state_contains": {
+              "pending_preview": true
+            },
             "required_tools": [],
-            "forbidden_tools": [],
+            "forbidden_tools": [
+              "preview_calendar_edit",
+              "confirm_calendar_edit"
+            ],
             "clarification": null,
             "response_includes": [],
             "response_forbidden": [],
@@ -508,7 +514,8 @@
               "filters": {
                 "boroughs": [
                   "Brooklyn"
-                ]
+                ],
+                "start_time_to": "11:59"
               }
             },
             "required_tools": [
@@ -524,7 +531,15 @@
               "calendar": "unchanged",
               "feedback": "unchanged"
             },
-            "tone": "neutral"
+            "tone": "neutral",
+            "search_call_contains": {
+              "filters": {
+                "boroughs": [
+                  "Brooklyn"
+                ],
+                "start_time_to": "11:59"
+              }
+            }
           }
         }
       ]

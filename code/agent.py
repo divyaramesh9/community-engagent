@@ -37,6 +37,7 @@ from conversation_text import (_borough_exclusions, _compact_reference,
                                _reference_parts,
                                _start_over_request, _stemmed_tokens,
                                _undo_calendar_request)
+import day_times
 from event_retrieval import BROWSE_ALL_QUERY, NY, phrase
 from interpretation_contract import (InterpretationError, preference_defaults,
                                      validate_interpretation,
@@ -78,7 +79,7 @@ _NEGATION = re.compile(
 _REPLACEMENT_WORDS = re.compile(
     r"\b(?:instead|following|next|how about|what about|try|move it to|switch to)\b", re.I)
 _VAGUE_TIME = re.compile(
-    r"\b(?:after work|after school|(?:not |nothing )?too late|(?:not |nothing )?too early|"
+    r"\b(?:after work|after (?:i|we) (?:get off|finish|leave) work|after school|(?:not |nothing )?too late|(?:not |nothing )?too early|"
     r"later in the day|sometime later)\b", re.I)
 _CLOCK_TIME = re.compile(
     r"\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b\d{1,2}:\d{2}\b|\b(?:noon|midnight)\b", re.I)
@@ -178,7 +179,8 @@ def _replacement_weekdays(text):
 
 
 def _mentioned_weekdays(text):
-    return {_DAY_NUMBERS[m.group(1).lower()] for m in _DAY_NAME.finditer(text or "")}
+    return {number for day, number in _DAY_NUMBERS.items()
+            if re.search(r"\b(?:" + day + "|" + day[:3] + r")s?\b", text or "", re.I)}
 
 
 _DATE_CUE = re.compile(
@@ -292,6 +294,8 @@ class Session:
     # displayed. They keep title/ID references resolvable for a few turns after
     # a newer search replaces the visible mapping.
     earlier_occurrences: list = field(default_factory=list)
+    last_lookup: dict | None = None  # session-only, never included in model context
+    detail_options: list = field(default_factory=list)
     last_event_fact: str | None = None
     detail_card_target: str = ""
     selected_occurrence_id: int | None = None  # exact row most recently chosen in conversation/UI
@@ -404,7 +408,10 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             trace["termination"] = "recoverable_error"
         else:
             trace["termination"] = "completed"
-        session.history.append({"user": text, "assistant": response["message"]})
+        # Keep publisher descriptions out of subsequent interpreter prompts.
+        history_reply = ("Displayed a summary of the requested event."
+                         if trace.get("workflow") == "event_summary" else response["message"])
+        session.history.append({"user": text, "assistant": history_reply})
         del session.history[:-MAX_HISTORY * 2]
         return response
 
@@ -442,14 +449,233 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         session.last_occurrences = []
         session.earlier_occurrences = []
         session.selected_occurrence_id = None
+        session.detail_options = []
+        session.last_lookup = None
         session.last_event_fact = None
         session.detail_card_target = ""
         session.history = []
         session.tone = "neutral"
 
+    followup_version = "cards-v7"
+
+    def _describe_card(self, session, rows, trace):
+        row = rows[0]
+        trace["workflow"] = "event_summary"
+        session.selected_occurrence_id = row["event_id"] if len(rows) == 1 else None
+        session.last_lookup = None
+        session.last_event_fact = None
+        session.detail_options = [r["event_id"] for r in rows] if len(rows) > 1 else []
+        lines = [row.get("title") or "Untitled event"]
+        if row.get("organizer"):
+            lines.append("Hosted by " + row["organizer"])
+        description = " ".join((row.get("description") or "").split())
+        lines.append((description if len(description) <= 360 else
+                      description[:357].rsplit(" ", 1)[0] + "…") or "No description is listed.")
+        if len(rows) > 1:
+            lines.append(self._shift_choices(rows, omit_title=True))
+        else:
+            if row.get("display_location"):
+                lines.append(row["display_location"])
+            lines.append(self._shift_time(row))
+        return self._reply("\n".join(lines), trace=trace)
+
+    def _card_followup(self, session, words, trace):
+        rows = session.last_occurrences
+        if not rows:
+            return None
+
+        def position(value):
+            return int(value) if value.isdigit() else _event_position_reference(value + " event")
+
+        def card(index):
+            return [r for i, r in enumerate(rows, 1) if (r.get("display_card_index") or i) == index]
+
+        pending = [r for r in rows if r["event_id"] in session.detail_options]
+        # A slot number is local to the most recently selected card.
+        correction = re.sub(r"^(?:sorry[, ]+|actually[, ]+|i mean[t]? |what about |how about |and )+", "", words)
+        correction = re.sub(r"[, ]+(?:actually|instead|please)$", "", correction)
+        choice = re.fullmatch(
+            r"(?:(?:the )?(\w+) (?:event|one|card|listing)[, ]+)?"
+            r"(?:the )?(?:(option|slot|shift) |#)?(\w+)(?: (time(?: ?slot)?|shift|option|slot|one))?", correction)
+        selected_row = next((r for r in rows if r["event_id"] == session.selected_occurrence_id), None)
+        if choice and position(choice[3]) is not None:
+            explicit_slot = choice[2] or (choice[4] and choice[4] != "one")
+            options = card(position(choice[1])) if choice[1] else pending
+            # After a pick, keep numeric corrections scoped to that recurring card.
+            # Explicit event ordinals still use the global card list.
+            numeric = choice[3].isdigit() and not choice[4]
+            if not options and selected_row and (explicit_slot or numeric):
+                index = selected_row.get("display_card_index")
+                siblings = card(index) if index else []
+                if len(siblings) > 1:
+                    options = siblings
+            if options:
+                number = position(choice[3])
+                if not 1 <= number <= len(options):
+                    return self._reply(self._shift_choices(options), trace=trace, needs_clarification=True)
+                row = options[number-1]
+                session.selected_occurrence_id = row["event_id"]
+                session.detail_options = []
+                session.detail_card_target = ""
+                previous = session.last_lookup
+                if previous and selected_row and previous["event_id"] == selected_row["event_id"] and not choice[1]:
+                    request = dict(previous, event_id=row["event_id"])
+                    reply = self._handle_travel_weather(session, request, "", trace)
+                    reply["message"] = clean_reply_text(self._shift_time(row) + "\n" + reply["message"])
+                    return reply
+                if session.last_event_fact and not choice[1]:
+                    return self._execute_control(session, dict(operation="event_detail",
+                        event_fact=session.last_event_fact), trace)
+                return self._describe_card(session, [row], trace)
+
+        if re.fullmatch(r"(?:(?:can|could|would) you |please )?(?:tell me more|more details|more info|"
+                        r"what (?:would i|will i|do i) do there|what does it involve)(?: please)?", words):
+            words = "tell me more about it"
+        overview = re.fullmatch(
+            r"(?:(?:can|could|would) you |please )?(?:tell me (?:more )?about|describe|what is|what's|"
+            r"give me (?:a )?(?:summary of|details (?:on|about))) "
+            r"(?:the )?(?:(?!this |that )(\w+) (\w+)|((?:it|that|this)(?: one| event)?|event))(?: about)?", words)
+        if not overview:
+            return None
+        if overview[1] and not overview[3]:
+            number = position(overview[1])
+            if number is None or not (overview[2] in {"one","result","listing","card"} or
+                                      day_times.close_word(overview[2], "event")):
+                return None
+            selected = card(number)
+        else:
+            selected = [r for r in rows if r["event_id"] == session.selected_occurrence_id]
+            if not selected:
+                selected = pending or (rows if len(card(1)) == len(rows) else [])
+        if not selected:
+            return self._reply("Which displayed event do you mean?", trace=trace, needs_clarification=True)
+        session.detail_card_target = (f"event {number}" if overview[1] else session.detail_card_target) if len(selected) > 1 else ""
+        return self._describe_card(session, selected, trace)
+
+    def _apply_schedule(self, session, text, trace, pending, rules):
+        update = validate_interpretation({"action": "search", "remove_filters": [
+            "weekdays", "start_time_from", "start_time_to"]})
+        combined = list(pending.get("other_rules", []))
+        for rule in rules:
+            if rule not in combined:
+                combined.append(rule)
+        update["filter_updates"]["day_times"] = combined
+        if pending.get("other_rules"):
+            span = dict(session.filters)
+            day_times.cover_days(span, update["filter_updates"]["day_times"])
+            if span.get("date_to") != session.filters.get("date_to"):
+                update["filter_updates"]["date_to"] = span["date_to"]
+        self._apply_search_state(session, text, update)
+        if pending.get("ask_travel_next"):
+            kind = pending["ask_travel_next"]
+            question = ("Where will you be starting from for this search?" if kind == "nearby_origin"
+                        else "How many minutes are you willing to travel?")
+            session.pending_clarification = {"kind": kind, "question": question}
+            return self._reply(question, trace=trace, needs_clarification=True)
+        session.pending_clarification = None
+        return self._search(session, trace)
+
     def _dispatch(self, session, text, trace):
+        # Normalize common daypart typos before both interpretation and validation.
+        text = day_times.normalize_periods(day_times.normalize_comparisons(text))
         # Answer common card questions directly, including during unrelated workflows.
         words = _plain_lower(text).strip(" ?!.")
+        schedule = session.filters.get("day_times") or []
+        schedule_question = (re.match(r"^(?:what|which)\b", words)
+                             and re.search(r"\bfilters?\b", words)
+                             and any(day_times.close_word(word, "time") for word in words.split())
+                             and not re.search(r"\b(?:change|add|remove|drop|set|instead)\b", words))
+        if schedule and schedule_question:
+            span = " to ".join(dict.fromkeys(str(session.filters[k]) for k in ("date_from", "date_to")
+                                             if session.filters.get(k)))
+            return self._reply((span + " · " if span else "") + day_times.describe(schedule) + ".", trace=trace)
+        addition = day_times.schedule_addition(words, _DAY_NUMBERS) if schedule else None
+        if (schedule and not session.pending_clarification and not addition
+                and re.search(r"\b(?:add|include|also|too|as well|plus)\b", words)
+                and re.search(r"\bor\b", words)
+                and not re.search(r"\b(?:too early|too late|after work|travel|weather|near|except|exclude)\b", words)
+                and not _mentions_borough(words)
+                and not re.search(r"\b(?:instead|replace|only|remove|except|calendar|not)\b", words)):
+            alternatives = day_times.day_rules(words, _mentioned_weekdays)
+            if alternatives:
+                return self._apply_schedule(session, text, trace, {"other_rules": list(schedule)}, alternatives)
+        if addition and not session.pending_clarification:
+            name, value = addition
+            day = _DAY_NUMBERS[name]
+            if not value and any(day in rule["days"] for rule in schedule):
+                question = f"{name.title()} is already included. What other time should I add?"
+                session.pending_clarification = dict(kind="time_cutoff", question=question,
+                    days=[day], field="start", op="from", other_rules=list(schedule), added_day=True)
+                return self._reply(question, trace=trace, needs_clarification=True)
+            if value:
+                op = value.split()[0]
+                op = op if op in {"after", "before", "by", "from"} else "from"
+                slot = dict(kind="time_cutoff", days=[day], field="start", op=op,
+                            other_rules=list(schedule), added_day=True)
+                bare = re.fullmatch(r"(?:after|before|by|from) (1[0-2]|[1-9])(?::([0-5]\d))?", value)
+                if not bare:
+                    rules, _ = day_times.answer_cutoffs(value, [slot], _mentioned_weekdays)
+                    if rules:
+                        return self._apply_schedule(session, text, trace, slot, rules)
+                question = f"What time on {name.title()}? Please include AM or PM."
+                if bare:
+                    slot["hour"] = value.split()[1]
+                    question = f"Do you mean {slot['hour']} AM or PM on {name.title()}?"
+                session.pending_clarification = dict(slot, question=question)
+                return self._reply(question, trace=trace, needs_clarification=True)
+            bounds = {(rule["field"], rule["op"]) for rule in schedule if rule["op"] != "any"}
+            if len(bounds) != 1 or any(op in {"morning", "afternoon", "evening"} for _, op in bounds):
+                question = f"What time works on {name.title()}? Morning, afternoon, evening, or anytime?"
+                session.pending_clarification = dict(kind="time_cutoff", question=question,
+                    days=[day], field="start", op="from", other_rules=list(schedule), added_day=True)
+                return self._reply(question, trace=trace, needs_clarification=True)
+            if len(bounds) == 1:
+                field, op = bounds.pop()
+                latest = op in {"before", "by"}
+                label = "latest" if latest else "earliest"
+                question = (f"What's the {label} {field} time for {name.title()}, "
+                            "or is any time fine?")
+                session.pending_clarification = dict(
+                    kind="time_cutoff", question=question, days=[day], field=field,
+                    op="by" if latest else "from", other_rules=list(schedule), added_day=True)
+                return self._reply(question, trace=trace, needs_clarification=True)
+        if not (session.pending_calendar or session.pending_travel_weather or session.pending_clarification):
+            detail = self._card_followup(session, words, trace)
+            if detail is not None:
+                return detail
+        pending_trip = session.pending_travel_weather or {}
+        if re.fullmatch(r"(?:(?:option|row) *|#)?\d+", words):
+            if pending_trip.get("state") == "choose_occurrence":
+                return self._answer_pending_travel_weather(session, words, trace, answer={"target":words})
+            if (session.pending_calendar or {}).get("state") == "choose_event":
+                return self._answer_pending_calendar(session, words, trace, answer={"target":words})
+        if pending_trip.get("state") == "attendance" and words in {
+                "remote", "remotely", "online", "virtual", "in person", "on site"}:
+            return self._answer_pending_travel_weather(session, words, trace)
+        if session.last_occurrences and not pending_trip and not session.pending_clarification:
+            reference = re.fullmatch(
+                r"(?:(?:what about|how about|back to|go back to|i meant|sorry[,]? i meant) )?"
+                r"(?:the )?(\w+) (?:event|result|listing|card|one)(?: instead)?", words)
+            trip = re.fullmatch(r"how long (?:does it take |would it take (?:me )?)?to get to (.+)", words)
+            name = (trip[1] if trip else words).removeprefix("the ")
+            titles = [row for row in session.last_occurrences if name and
+                      _plain_lower(row.get("title") or "").strip(" ?!.").removeprefix("the ") == name]
+            target = reference[1] + " event" if reference else ""
+            if titles and trip:
+                return self._handle_travel_weather(session, {"target": titles[0]["title"],
+                    "travel": True, **({"event_id": titles[0]["event_id"]} if len(titles) == 1 else {})},
+                    text, trace)
+            if (titles and session.selected_occurrence_id is not None) or (
+                    reference and _event_position_reference(target) is not None):
+                target = titles[0]["title"] if titles else target
+                if session.last_event_fact:
+                    return self._execute_control(session, dict(operation="event_detail",
+                        target=target, event_fact=session.last_event_fact), trace)
+                return self._execute_control(session, dict(operation="select_event", target=target), trace)
+        timed = re.fullmatch(r"(?:what time|when) does (?:the )?(\w+) (?:event|one|listing|card) start(?: again)?", words)
+        if timed and session.last_occurrences and _event_position_reference(timed[1] + " event") is not None:
+            return self._execute_control(session, dict(operation="event_detail",
+                target=timed[1] + " event", event_fact="start"), trace)
         correction = re.fullmatch(
             r"(?:(?:sorry|actually)[, ]+)?(?:i (?:meant|mean) )?(?:the )?"
             r"(\w+) (?:event|result|listing|card|one)(?: instead)?", words)
@@ -479,6 +705,61 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 trip = self._handle_travel_weather(session, request, request["target"], trace)
                 return self._combine_responses([detail, trip], trace)
             return detail
+        pending = session.pending_clarification or {}
+        if pending.get("kind") == "nearby_origin":
+            if words in {"cancel", "never mind", "stop"}:
+                session.pending_clarification = None
+                return self._reply("Cancelled the nearby search.", trace=trace)
+            if not day_times.travel_minutes(words):
+                place = re.sub(
+                    r"^(?:(?:she|he)(?:['’]?s| is)|they(?:['’]re| are)|(?:my|her|his|their) address is)"
+                    r"\s+(?:(?:right )?(?:near|by|at)\s+)?", "", text.strip(), flags=re.I)
+                travel = self._extract_travel_inputs(place)
+                if travel.get("origin"):
+                    session.travel.update(travel)
+                    if session.filters.get("max_travel_minutes") is not None:
+                        session.pending_clarification = None
+                        return self._search(session, trace)
+                    question = "How many minutes are you willing to travel?"
+                    session.pending_clarification = {"kind": "travel_limit", "question": question}
+                    return self._reply(question, trace=trace, needs_clarification=True)
+            return self._reply("Where are you starting from?", trace=trace, needs_clarification=True)
+        if pending.get("kind") == "time_cutoff":
+            slot = {key: pending.get(key) for key in ("question", "op", "field", "days", "hour")}
+            slot["question"] = pending.get("base_question", slot["question"])
+            slot["days"] = slot["days"] or list(session.filters.get("weekdays") or [])
+            remaining = pending.get("remaining", [])
+            answer = text
+            if pending.get("added_day") and words in {"never mind", "cancel", "stop"}:
+                session.pending_clarification = None
+                return self._reply("Cancelled the addition. Your schedule is unchanged.", trace=trace)
+            if pending.get("added_day") and len(slot["days"]) == 1 and not _mentioned_weekdays(text):
+                if re.search(r"\bor\b", words):
+                    answer = list(_DAY_NUMBERS)[slot["days"][0]] + " " + words
+                bare = re.fullmatch(r"(after|before|by|from) (1[0-2]|[1-9])(?::([0-5]\d))?", words)
+                if bare:
+                    pending.update(op=bare[1], hour=words.split()[1])
+                    return self._reply("Do you mean AM or PM?", trace=trace, needs_clarification=True)
+            rules = day_times.day_rules(answer, _mentioned_weekdays, pending["op"], pending["field"]) if not remaining else []
+            if pending.get("added_day") and not rules and re.search(r"\bor\b", words):
+                return self._reply("What are the two time windows? Please include AM or PM.",
+                                   trace=trace, needs_clarification=True)
+            if not rules:
+                rules, remaining = day_times.answer_cutoffs(text, [slot, *remaining], _mentioned_weekdays)
+            if rules and remaining:
+                next_slot, *remaining = remaining
+                question = day_times.cutoff_question(next_slot)
+                session.pending_clarification = {**pending, **next_slot, "base_question": next_slot["question"],
+                                                 "remaining": remaining,
+                                                 "other_rules": pending.get("other_rules", []) + rules}
+                return self._reply(question, trace=trace, needs_clarification=True)
+            if rules:
+                return self._apply_schedule(session, text, trace, pending, rules)
+            if re.fullmatch(r"(?:at |by )?\d{1,2}", words):
+                pending["hour"] = re.search(r"\d+", words)[0]
+                return self._reply("Do you mean AM or PM?", trace=trace, needs_clarification=True)
+            if pending.get("added_day") and words not in {"cancel", "start over", "never mind"}:
+                return self._reply(pending["question"], trace=trace, needs_clarification=True)
         refinement = self._refinement_followup(session, text, trace)
         if refinement is not None:
             return refinement
@@ -688,6 +969,22 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             session.disabled_defaults.discard("boroughs")
 
     def _execute_interpretation(self, session, text, interp, trace):
+        # An unfamiliar additive request must not turn a per-day schedule into
+        # one shared clock window. Leave the previous search intact on ambiguity.
+        if (session.filters.get("day_times") and not session.pending_clarification
+                and interp["action"] in {"search", "clarify"} and _mentioned_weekdays(text)
+                and re.search(r"\b(?:add|include|also|too|plus|as well|in addition)\b", text, re.I)
+                and not re.search(r"\b(?:instead|replace|only|remove|drop|except|calendar|not)\b", text, re.I)):
+            days = sorted(_mentioned_weekdays(text))
+            if len(days) == 1:
+                name = list(_DAY_NUMBERS)[days[0]].title()
+                question = f"I kept your current schedule. What time should I add on {name}?"
+                session.pending_clarification = dict(kind="time_cutoff", question=question,
+                    days=days, field="start", op="from", added_day=True,
+                    other_rules=list(session.filters["day_times"]))
+            else:
+                question = "I kept your current schedule. Please add one day at a time, like “add Friday afternoon”."
+            return self._reply(question, trace=trace, needs_clarification=True)
         if interp["action"] == "control":
             return self._execute_control(session, interp["control"], trace)
         if (self.offline_rules and interp["action"] in {"calendar", "clarify", "message"}
@@ -735,7 +1032,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
         self._apply_search_state(session, text, interp)
 
         if interp["action"] == "clarify":
-            session.pending_clarification = {"question": interp["clarify"]}
+            session.pending_clarification = {**(interp.get("time_cutoff") or {}), "question": interp["clarify"]}
             return self._reply(interp["clarify"], trace=trace,
                                needs_clarification=True)
         if interp["action"] == "message":
@@ -767,6 +1064,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             row, matches = self._resolve_occurrence(session, reference,
                                                     candidates=session.last_occurrences)
             fact = command["event_fact"]
+            session.last_lookup = None
             session.last_event_fact = fact
             session.detail_card_target = ""
             if row is None and matches:
@@ -787,10 +1085,16 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                             return self._reply(f"{title} takes place at " + "; ".join(places.values())
                                                + ".", trace=trace)
                         return self._reply(f"{title} has no published location.", trace=trace)
+            if row is None and matches and target:
+                session.detail_options = [r["event_id"] for r in matches]
+                session.detail_card_target = target
+                session.selected_occurrence_id = None
+                return self._reply(self._shift_choices(matches), trace=trace, needs_clarification=True)
             if row is None:
                 session.detail_card_target = target
                 return self._reply("Which event and time on the results list do you mean?",
                                    trace=trace, needs_clarification=True)
+            session.detail_options = []
             if not session.detail_card_target:
                 session.selected_occurrence_id = row["event_id"]
             context = pending if row["event_id"] == pending.get("event_id") else {"event_id": row["event_id"]}
@@ -1019,6 +1323,188 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             interp["reset"] = not bool(session.pending_clarification)
         return interp
 
+    @staticmethod
+    def _ground_search_constraints(session, text, interp, preferences, today=None):
+        if interp["action"] in {"search", "clarify"}:
+            updates = interp["filter_updates"]
+            if interp["action"] == "search" and not interp.get("relaxation"):
+                # A borough-only edit cannot change the topic, schedule or travel limit.
+                fragment = re.sub(r"[, ]+(?:but )?keep everything else(?: the same)?[.!?]*$",
+                                  "", text.strip(), flags=re.I)
+                borough = _corrected_borough_fragment(fragment)
+                if borough and session.query and not session.pending_clarification:
+                    interp.update(reset=False, query=session.query, travel={}, soft=[], heading=None)
+                    interp["remove_filters"].clear()
+                    updates.clear()
+                    updates["boroughs"] = (borough,)
+                settings = set(re.findall(r"\b(indoor|outdoor)s?\b", text.lower()))
+                if len(settings) == 1 and not interp.get("soft") and not re.search(
+                        r"\b(?:prefer\w*|ideally|if possible|if available|nice|flexible|fine|okay|ok|any setting|no longer|rather|optional|either|or|not|no|avoid|"
+                        r"without|remove|drop|clear|forget|exclude|skip|don't|dont|doesn't|anywhere)\b",
+                        _plain_lower(text)):
+                    updates["setting"] = settings.pop()
+                    interp["remove_filters"].discard("setting")
+            existing = {} if interp["reset"] else session.filters
+            wants_saved = bool(re.search(r"\b(?:usual|saved|profile)\b", text, re.I))
+            requested_minutes = updates.get("max_travel_minutes")
+            durations = day_times.travel_minutes(text)
+            proximity_text = re.sub(r"\b(?:clsoe|colse|lcose|cloes)\b", "close", text, flags=re.I)
+            proximity = re.search(
+                r"\b(?:nearby|close by|(?:near(?:er)?|clos(?:e|er)) (?:to )?"
+                r"(?:me|us|here|there|her|him|them|my|our|his|their)\b|"
+                r"(?:really|very|pretty) (?:near|close)|"
+                r"(?:short|quick|easy) (?:trip|commute|ride|walk))\b", proximity_text, re.I)
+            alternate_reference = proximity and re.search(
+                r"\b(?:near(?:er)?|clos(?:e|er)) (?:to )?(?:her|him|them|there|my|our|his|their)\b"
+                r"|\bafter (?:work|(?:i|we) (?:get off|finish|leave) work)\b", proximity_text, re.I)
+            saved_origin = preferences.get("origin")
+            explicit_origin = _TRAVEL_ORIGIN.search(text) if proximity or durations or requested_minutes else None
+            changes_origin = bool(re.search(
+                r"\b(?:different|another|somewhere else)\b.{0,40}\b(?:start|depart|leave|leaving|location|address|point)\b"
+                r"|\b(?:starting|leaving|departing|from)\s+(?:somewhere else|a different (?:place|address|location|starting point))\b",
+                text, re.I))
+            if changes_origin:
+                explicit_origin = None
+            if explicit_origin:
+                interp["travel"]["origin"] = explicit_origin[1].strip()
+            known_origin = (interp["travel"].get("origin") or
+                            (None if interp["reset"] else session.travel.get("origin")) or saved_origin)
+            place = updates.get("location") if not alternate_reference else None
+            if (place and re.search(r"\b(?:near|close to)\s+" + re.escape(place) + r"\b",
+                                    proximity_text, re.I)):
+                proximity = True
+                known_origin = interp["travel"]["origin"] = place
+                updates.pop("location")
+                interp["remove_filters"].add("location")
+            unsupported_trip = (requested_minutes is not None and requested_minutes not in durations
+                                and requested_minutes != existing.get("max_travel_minutes")
+                                and not (wants_saved and requested_minutes == preferences.get("max_travel_minutes")))
+            needs_distance = unsupported_trip or (proximity and not durations and not wants_saved)
+            if needs_distance:
+                updates.pop("max_travel_minutes", None)
+                interp["remove_filters"].add("max_travel_minutes")
+            needs_origin = (changes_origin or alternate_reference) and not explicit_origin and not place
+            if needs_origin:
+                # In a proximity search, an address or landmark is a routing origin.
+                # The catalog's location filter only matches words in listing fields.
+                updates.pop("location", None)
+                interp["remove_filters"].add("location")
+                known_origin = None
+                interp["travel"].pop("origin", None)
+            if needs_origin and not (
+                    day_times.unresolved_time(proximity_text, _mentioned_weekdays, _VAGUE_TIME)):
+
+                interp["travel"].pop("origin", None)
+                interp["action"] = "clarify"
+                interp["clarify"] = "Where will you be starting from for this search?"
+                interp["time_cutoff"] = {"kind": "nearby_origin"}
+                interp["query"] = interp["query"] or session.query or BROWSE_ALL_QUERY
+                return
+            unsupported = day_times.unsupported_bounds(text, updates, existing)
+            relative = None if _mentioned_weekdays(text) else day_times.relative_window_day(text, today)
+            def window_days(part):
+                if relative and re.search(r"\b(?:today|tomorrow)\b", part, re.I):
+                    return {relative.weekday()}
+                return _mentioned_weekdays(part)
+
+            missing_time = day_times.unresolved_time(text, window_days, _VAGUE_TIME)
+            rules = day_times.day_rules(text, window_days)
+            if relative and (rules or missing_time):
+                updates["date_from"] = updates["date_to"] = relative.isoformat()
+                interp["remove_filters"].difference_update({"date_from", "date_to"})
+                updates.pop("weekdays", None)
+                interp["remove_filters"].add("weekdays")
+            period = day_times.period_bounds(text)
+            if period and not missing_time:
+                for key in ("start_time_from", "start_time_to"):
+                    updates.pop(key, None)
+                    interp["remove_filters"].add(key)
+                updates.update(period)
+                interp["remove_filters"].difference_update(period)
+                unsupported = []
+                if (interp["action"] == "clarify" and
+                        re.search(r"\b(?:what time|which time|start time|time range|time window|how early|how late)\b",
+                                  interp.get("clarify") or "", re.I)):
+                    interp["action"] = "search"
+                    interp["clarify"] = None
+                    if not updates.get("date_from") and _mentioned_weekdays(text):
+                        updates["weekdays"] = sorted(_mentioned_weekdays(text))
+            if unsupported and not missing_time:
+                latest = unsupported[0] == "start_time_to"
+                question = "What is the latest start time?" if latest else "What is the earliest start time?"
+                missing_time = question, dict(kind="time_cutoff", op="by" if latest else "from",
+                                              field="start", days=sorted(_mentioned_weekdays(text)))
+            if rules:
+                if not re.search(r"\d{1,2}(?:st|nd|rd|th)\b|\d{4}-\d\d-\d\d", text, re.I):
+                    day_times.cover_days(updates, rules)
+                for name in ("weekdays", "start_time_from", "start_time_to"):
+                    updates.pop(name, None)
+                    interp["remove_filters"].add(name)
+                updates["day_times"] = rules
+                interp["action"] = "search"
+                interp["clarify"] = None
+                interp["query"] = interp["query"] or session.query or BROWSE_ALL_QUERY
+                if needs_distance:
+                    interp["action"] = "clarify"
+                    interp["clarify"] = "How many minutes are you willing to travel?"
+                    interp["time_cutoff"] = {"kind": "travel_limit"}
+            elif (len(day_times.clocks(text)) >= 2 and len(_mentioned_weekdays(text)) >= 2
+                  and re.search(r"\b(?:or|and)\b", text, re.I)):
+                for name in ("weekdays", "start_time_from", "start_time_to"):
+                    updates.pop(name, None)
+                interp["action"] = "clarify"
+                interp["clarify"] = "Which days go with each time window?"
+            elif missing_time:
+                question, interp["time_cutoff"] = missing_time
+                interp["time_cutoff"]["base_question"] = interp["time_cutoff"].get("question", question)
+                if needs_origin or needs_distance:
+                    interp["time_cutoff"]["ask_travel_next"] = (
+                        "nearby_origin" if needs_origin else "travel_limit")
+                for name in ("start_time_from", "start_time_to", "day_times"):
+                    updates.pop(name, None)
+                    interp["remove_filters"].add(name)
+                days = sorted(_mentioned_weekdays(text))
+                if days:
+                    updates["weekdays"] = days
+                interp["action"], interp["clarify"] = "clarify", question
+                if not (interp["query"] or session.query):
+                    topic = re.search(r"(?:some |any |what )?([\w -]+?) events?\b", text, re.I)
+                    words = re.sub(r"^(?:what (?:are|is) |show me |find me |find |some |any )+", "",
+                                   topic[1].lower()).strip() if topic else ""
+                    interp["query"] = words if words and words not in {"what", "what are"} else BROWSE_ALL_QUERY
+            elif needs_distance or _LOCAL_WORDS.search(text) or _EITHER_BOROUGH.search(text):
+                proposed = [*(updates.get("boroughs") or ()), updates.get("location"),
+                            interp["travel"].get("origin")]
+                named_place = any(value and str(value).casefold() in text.casefold()
+                                  for value in proposed)
+                known_place = (session.travel.get("origin") or preferences.get("origin")
+                               or session.filters.get("location") or session.filters.get("boroughs"))
+                if needs_distance:
+                    if not named_place:
+                        for key in ("boroughs", "location"):
+                            updates.pop(key, None)
+                        interp["travel"].pop("origin", None)
+                    interp["action"] = "clarify"
+                    interp["clarify"] = "What is the maximum number of minutes you want to travel?"
+                    if not known_origin:
+                        interp["clarify"] = "Where are you starting from?"
+                        interp["time_cutoff"] = {"kind": "nearby_origin"}
+                    else:
+                        interp["time_cutoff"] = {"kind": "travel_limit"}
+                    if not (interp["query"] or session.query):
+                        topic = re.search(r"\b(?:any|some|find|show me)\s+([\w -]+?)\s+events?\b", text, re.I)
+                        interp["query"] = topic[1].strip() if topic else BROWSE_ALL_QUERY
+                    return
+                either = bool(_EITHER_BOROUGH.search(text) and not _mentions_borough(text))
+                if not named_place and (either or not known_place) and not _mentions_borough(text):
+                    updates.pop("location", None)
+                    updates.pop("boroughs", None)
+                    interp["travel"].pop("origin", None)
+                    interp["action"] = "clarify"
+                    interp["clarify"] = EITHER_BOROUGH_QUESTION if either else LOCAL_QUESTION
+            elif {"weekdays", "start_time_from", "start_time_to"} & (set(updates) | interp["remove_filters"]):
+                interp["remove_filters"].add("day_times")
+
     def _interpret(self, session, text, trace):
         context = self._context(session, text)
         title_lookup = getattr(self.search_tools, "mentioned_catalog_title", None)
@@ -1061,6 +1547,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                     if self.offline_rules:
                         task = self._enforce_explicit_search_intent(
                             session, text, task, preferences=known_prefs)
+                    self._ground_search_constraints(session, text, task, known_prefs, context["today"])
                     if title and phrase(text) == title and task["action"] == "message":
                         raise InterpretationError(
                             "The entire message matches a civic catalog listing title. "
@@ -1189,7 +1676,7 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                    if key not in session.disabled_defaults}
         # A search's schedule replaces the saved schedule as a group, so a
         # request for mornings cannot inherit an evening lower bound.
-        schedule_keys = {"weekdays", "date_from", "date_to", "start_time_from", "start_time_to"}
+        schedule_keys = {"day_times", "weekdays", "date_from", "date_to", "start_time_from", "start_time_to"}
         saved_schedule = AVAILABILITY_FILTERS.get(prefs.get("availability"), {})
         explicit_schedule = bool(schedule_keys.intersection(session.filters))
         if explicit_schedule:
@@ -1380,6 +1867,8 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
             option["event_id"] for card in cards
             for option in (card["occurrences"] or [card])
         ]
+        session.detail_options = []
+        session.last_lookup = None
         session.last_event_fact = None
         session.detail_card_target = ""
         if previous_ids != session.last_event_ids:
@@ -1475,6 +1964,45 @@ class Agent(TravelWeatherWorkflow, PreferenceFeedbackWorkflow, CalendarWorkflow)
                 seen.add(key)
                 pool.append(dict(item, from_earlier_search=True) if earlier else item)
         return pool
+
+    @staticmethod
+    def _shift_time(row):
+        def clock(value):
+            if not value:
+                return ""
+            try:
+                return datetime.strptime(value[:5], "%H:%M").strftime("%I:%M %p").lstrip("0")
+            except ValueError:
+                return value
+        day = row.get("start_date") or "Date unknown"
+        try:
+            day = date.fromisoformat(day).strftime("%a, %b %d, %Y").replace(" 0", " ")
+        except ValueError:
+            pass
+        start, end = clock(row.get("start_time")), clock(row.get("end_time"))
+        return day + (" · " + start if start else "") + (" – " + end if end else "")
+
+    def _shift_choices(self, matches, *, omit_title=False):
+        lines = ["Which time? Reply with an option number or a date and time."]
+        last = None
+        for i, row in enumerate(matches[:5], 1):
+            label = (None if omit_title else row.get("title"), row.get("display_location"), row.get("from_earlier_search"))
+            if label != last:
+                lines.append(("Earlier search · " if label[2] else "") + " · ".join(dict.fromkeys(filter(None, label[:2]))))
+                last = label
+            lines.append(f"{i}) {self._shift_time(row)}")
+        if len(matches) > 5:
+            lines.append(f"{len(matches)-5} more times available. Give a date to narrow the list.")
+        return "\n".join(lines)
+
+    def _shift_answer(self, session, text, pool):
+        number = re.fullmatch(r"(?:option *|#)?(\d+)", text.strip(" .?!").lower())
+        if number:
+            index = int(number[1])
+            if 1 <= index <= min(5, len(pool)):
+                return pool[index-1], [pool[index-1]]
+            return None, pool
+        return self._resolve_occurrence(session, {"target": text}, candidates=pool)
 
     def _occurrence_label(self, occurrence):
         when = (_readable_date(occurrence["start_date"])

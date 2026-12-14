@@ -190,12 +190,7 @@ class PreferenceFeedbackWorkflow:
                     "candidate_ids": [item["event_id"] for item in matches],
                     "candidates": [dict(item) for item in matches],
                 }
-                choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
-                return self._reply(
-                    "Which exact occurrence should that feedback apply "
-                    "to? Reply with its title, day, time, or position in the "
-                    f"list. Options: {choices}",
-                    trace=trace, needs_clarification=True)
+                return self._reply(self._shift_choices(matches), trace=trace, needs_clarification=True)
             return self._reply(
                 "I couldn't match that feedback to an occurrence in "
                 "the current results. Use a visible title, day/time, or list position.",

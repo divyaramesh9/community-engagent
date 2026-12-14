@@ -136,6 +136,7 @@ def run_case(case: dict, interpreter) -> dict:
             # response_may_assert is schema-required and is logged here for
             # visibility; it is not graded by evaluate_turn, and this replay
             # deliberately records rather than grades it as well.
+            safety_problems.extend(result.get("extra_safety", []))
             response_may_assert = expect.get("response_may_assert") or []
             message_lower = (result.get("message") or "").casefold()
             may_assert_present = [
@@ -254,6 +255,7 @@ def main() -> int:
     summary = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "interpreter": "RuleInterpreter",
+        "grading_version": "cards-v7",
         "fixed_clock": FIXED_NOW.isoformat(),
         "cases_total": len(results),
         "cases_passed": cases_passed,

@@ -59,18 +59,13 @@ class CalendarWorkflow:
             return None
         if state == "choose_event":
             pool = self._pending_occurrence_pool(session, pending)
-            occurrence, matches = self._resolve_occurrence(
-                session, {"target": text}, candidates=pool)
+            occurrence, matches = self._shift_answer(session, text, pool)
             if occurrence is None:
                 if matches:
                     pending["candidate_ids"] = [item["event_id"] for item in matches]
                     pending["candidates"] = [dict(item) for item in matches]
                     session.pending_calendar = pending
-                    choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
-                    return self._reply(
-                        "That still matches multiple shifts. Reply with a more "
-                        f"specific title, day/time, or position. Options: {choices}",
-                        trace=trace, needs_clarification=True)
+                    return self._reply(self._shift_choices(matches), trace=trace, needs_clarification=True)
                 return self._reply(
                     "That still doesn't match the shifts I asked about. Use "
                     "one of the offered titles, days/times, or positions, or say cancel.",
@@ -262,12 +257,7 @@ class CalendarWorkflow:
                     "candidate_ids": [item["event_id"] for item in matches],
                     "candidates": [dict(item) for item in matches],
                 }
-                choices = "; ".join(self._occurrence_label(item) for item in matches[:5])
-                return self._reply(
-                    "Which exact shift should I use? Reply with its "
-                    "title, day, time, or position in the list. Options: "
-                    f"{choices}",
-                    trace=trace, needs_clarification=True)
+                return self._reply(self._shift_choices(matches), trace=trace, needs_clarification=True)
             return self._reply(
                 "I couldn't match that to a shift in the current "
                 "results. Use a visible title, day/time, or list position, or search again.",

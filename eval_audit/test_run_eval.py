@@ -323,5 +323,49 @@ class RunEvalTest(unittest.TestCase):
         self.assertFalse((self.results / "x.md").exists())
 
 
+class CardsV7Checks(unittest.TestCase):
+    def test_all_scripted_profile_buttons(self):
+        for case in run_eval.load_cases("main"):
+            turn = case["turns"][0]
+            spec = turn["expect"].get("profile_decision")
+            if not spec:
+                continue
+            with self.subTest(case=case["id"]):
+                action = dict(action="preferences", preference_updates=spec["updates"],
+                              preference_clears=spec["clears"])
+                if "multi" in turn["expect"]["actions"]:
+                    action = dict(action="multi", tasks=[action,dict(action="search",
+                        query="community meetings", filter_updates={"weekdays":[6]})])
+                harness = run_eval.Harness(case, lambda context: action)
+                self.addCleanup(harness.close)
+                result = run_eval.evaluate_turn(harness,turn["user"],turn["expect"])
+                self.assertEqual(result["profile_decision"], "Save to profile")
+                self.assertEqual(result["failures"], [])
+
+    def test_wrong_profile_proposal_is_never_approved(self):
+        case = next(c for c in run_eval.load_cases("main") if c["id"]=="mt-saved-transit-used-later")
+        harness = run_eval.Harness(case,lambda context:dict(action="preferences",
+                                  preference_updates={"max_travel_minutes":15}))
+        self.addCleanup(harness.close)
+        turn = case["turns"][0]
+        result = run_eval.evaluate_turn(harness,turn["user"],turn["expect"])
+        self.assertIsNone(result["profile_decision"])
+        self.assertTrue(result["failures"])
+        self.assertEqual(harness.store.get_preferences(),{})
+
+    def test_new_regressions_separate_from_report_suites(self):
+        for name, count, turns in [("main",67,87),("redteam",15,16),("followups",9,19)]:
+            cases = run_eval.load_cases(name)
+            self.assertEqual((len(cases),sum(len(c["turns"]) for c in cases)),(count,turns))
+
+    def test_missing_window_is_a_failure(self):
+        case = next(c for c in run_eval.load_cases("followups") if c["id"]=="same-day-windows")
+        harness = run_eval.Harness(case,lambda context:dict(action="search",query="events"))
+        self.addCleanup(harness.close)
+        turn = case["turns"][0]
+        result = run_eval.evaluate_turn(harness,"events Sunday before 1pm",turn["expect"])
+        self.assertTrue(any("day-specific" in f for f in result["failures"]))
+
+
 if __name__ == "__main__":
     unittest.main()

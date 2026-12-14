@@ -413,7 +413,7 @@ def validate_interpretation(raw):
     updates = raw.get("filter_updates") or {}
     _require(isinstance(updates, dict), "filter_updates must be an object")
     for name, value in updates.items():
-        _require(name in FILTER_KEYS, f"unsupported filter: {name}")
+        _require(name in FILTER_VALIDATORS, f"unsupported filter: {name}")
         _require(value is not None,
                  f"use remove_filters to clear {name}")
         out["filter_updates"][name] = FILTER_VALIDATORS[name](value)

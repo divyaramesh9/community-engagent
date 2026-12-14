@@ -255,6 +255,7 @@ def main():
         "catalog": str(args.db) + (" (missing!)" if not args.db.exists() else ""),
         "catalog_migration": catalog_migration,
         "ranker": ranker_name,
+        "followup_version": getattr(agent, "followup_version", None),
         "interpreter": "gemini" if isinstance(
             agent.interpreter, interp_mod.GeminiInterpreter) else
             "rule (offline)" if agent.offline_rules else "unavailable",
