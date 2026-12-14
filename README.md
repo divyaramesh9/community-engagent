@@ -17,16 +17,24 @@ This is a COMS 4995 course demo, not a production multi-user service.
   the local models are present, or a lexical fallback otherwise. Supported
   constraints include topic, date/time, borough, location text, online/in-person/
   hybrid attendance, indoor/outdoor setting, travel time, precipitation, and
-  calendar-conflict avoidance.
+  calendar-conflict avoidance. Day/time constraints are applied per occurrence
+  (`code/day_times.py`), so filters such as "Saturday morning" or "after 6pm"
+  show only the matching rows of a recurring event rather than the whole card.
 - **Chats in multiple independent threads.** Each chat keeps its own search
   state, displayed-result references, pending clarifications, and calendar
-  previews. The agent can refine searches, answer follow-ups, handle bounded
+  previews. The agent can refine searches, answer follow-ups about displayed
+  cards (location, duration, day/time options) directly, handle bounded
   compound requests, reset conversational state, and ask needed clarifying
-  questions.
+  questions. Ambiguous references offer explicit choices scoped to the
+  relevant card.
 - **Personalizes results.** Users can save interests, borough preference or
   strict borough requirement, availability, attendance mode, origin, transport
-  mode, maximum travel time, and calendar-conflict avoidance. Likes/dismissals
-  are persisted; dismissals hide events from future results and Today's picks.
+  mode, maximum travel time, and calendar-conflict avoidance. The travel origin
+  can be picked from an MTA-derived subway-station dropdown
+  (`code/subway_stations.py`, `code/subway_stations.json`) or entered as free
+  text, which is normalized to a canonical waypoint before routing.
+  Likes/dismissals are persisted; dismissals hide events from future results
+  and Today's picks.
 - **Provides Today's picks** from the saved profile outside any one chat.
 - **Maintains a private local calendar** in `data/users.sqlite`. Adds, edits,
   removals, manual busy periods, and undo are conversational, but every write
@@ -214,6 +222,18 @@ refresh path, repeat ingestion, cancellation, profile persistence, calendar
 approval, source revalidation, and search filters against temporary fixtures.
 The third validates the conversational regression dataset without model calls.
 
+Two additional offline diagnostics live in `eval_audit/`:
+
+```bash
+.venv/bin/python eval_audit/run_cases_offline.py
+.venv/bin/python eval_audit/run_retrieval.py
+```
+
+The first replays `tests/conversation_cases.json` deterministically through the
+rule interpreter with fixture search/provider results and classifies failures as
+interpretation, execution, or downstream. The second scores the app's ranker on
+a fixed catalog without live provider calls.
+
 Optional local model check:
 
 ```bash
@@ -241,7 +261,7 @@ see `docs/evaluation.md` before using it.
 | `data/` | Local SQLite databases, refresh lock, and scraper-downloaded event images; gitignored runtime data |
 | `models/` | Downloaded ONNX encoder/reranker files; gitignored |
 | `tests/` | Offline unit/integration tests and conversational regression harness |
-| `eval_audit/` | Red-team cases and opt-in live evaluation tooling |
+| `eval_audit/` | Deterministic conversation replay, ranker scoring, red-team cases, and opt-in live evaluation tooling |
 | `deploy/` | Inactive cron example for catalog refresh |
 | `design.md` | Detailed system design, threat model, evaluation methodology, and transcripts |
 | `docs/` | Frontend API contract, data-pipeline notes, and evaluation guide |
