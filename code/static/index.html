@@ -1126,13 +1126,6 @@
   .minipick.row { flex-direction: row; align-items: center; gap: 12px; padding: 8px; }
   .minipick.row .mini-art { width: 84px; height: 62px; flex: none; margin: 0; }
   .sk.pick-sk { height: 78px; border-radius: 0; }
-  .gcalbox { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--line-2); display: grid; gap: 10px; justify-items: start; }
-  .gcal-head { display: flex; align-items: center; gap: 8px; }
-  .gcalbox p { margin: 0; font-size: 14px; }
-  .gcal-err { color: var(--err); }
-  .gcal-after { margin-top: 8px; }
-  .plan-synced { font: 700 17px/1 var(--hand); color: var(--ok); }
-  [data-tone="google"] { --h: 245; --t: #5f6b85; --t-strong: #4a5570; --t-ink: #333c52; --t-wash: #eef0f5; --t-wash-2: #e1e5ee; --t-line: #c9cfdc; }
 
   /* ---------- status ---------- */
   .shead { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
@@ -1497,7 +1490,6 @@
     <div class="cal-foot">
       <button class="textbtn" id="calUndo" title="Take back your last change. You’ll get to check it first.">Undo last change</button>
       <button class="textbtn" id="calRedo">Redo last undo</button>
-      <span id="calGoogle"></span>
       <button class="btn" id="calAsk">Add a busy time</button>
     </div>
   </div>
@@ -1564,7 +1556,6 @@
         <section class="pcard ppanel" id="ptCalendar" style="--th: 320" data-art="calendar" role="tabpanel" aria-labelledby="ptCalendarTab" inert>
           <div class="pcard-head"><h2>Your calendar</h2></div>
           <label class="switch"><input type="checkbox" id="p_avoid"><span class="track" aria-hidden="true"></span><span>Skip events that overlap my calendar</span></label>
-          <div id="gcalBox" class="gcalbox"></div>
         </section>
                   </div>
         </div>
@@ -3057,20 +3048,6 @@ function cardInfos(cards) {
   });
   return assignScenes(groupInfos(flat));
 }
-/** With "skip events that overlap my calendar" on and Google Calendar connected, drop times that clash with a
-    Google event. The server only knows this app's calendar; Google events stay in the browser. */
-function googleClash(occ, card) {
-  if (!occ.start_date || !occ.start_time) return null;
-  const s = String(occ.start_time).slice(0, 5);
-  const e = occ.end_time ? String(occ.end_time).slice(0, 5) : String(Number(s.slice(0, 2)) + 1).padStart(2, '0') + s.slice(2);
-  return GCAL.events.find(g => !g.allDay && isoNY(g.starts_at) === occ.start_date && normTitle(g.title) !== normTitle(card.title) &&
-    s < nyClock(g.ends_at) && e > nyClock(g.starts_at)) || null;
-}
-function withoutGoogleClashes(infos) {
-  if (!savedPrefs.avoid_calendar_conflicts || !gcalConnected() || !GCAL.events.length) return infos;
-  return infos.map(info => Object.assign({}, info, {rows: info.rows.filter(occ => !googleClash(occ, info.card))}))
-    .filter(info => info.rows.length);
-}
 /** The same event listed on several dates (same title and host) shows as one card with one time per date.
     Backend numbers are kept on the card ("Events 3 & 4") and on each time ("Row 4"), so chat references still match. */
 function groupKey(card) {
@@ -3398,7 +3375,7 @@ function curateDaily(cards, refresh) {
   const keptCards = kept ? kept.cards.filter(card => kept.done[groupKey(card)]) : [];
   const keptKeys = new Set(keptCards.map(groupKey));
   const seen = dailySeen();
-  const all = withoutGoogleClashes(cardInfos(cards)).filter(info => !keptKeys.has(groupKey(info.card)) && !isSaved(info) && !infoOnCalendar(info) &&
+  const all = cardInfos(cards).filter(info => !keptKeys.has(groupKey(info.card)) && !isSaved(info) && !infoOnCalendar(info) &&
     info.rows.some(r => !r.start_date || r.start_date >= today));
   let pool = all.filter(info => !seen[groupKey(info.card)]);
   if (!pool.length) pool = all.slice().sort((a, b) => String(seen[groupKey(a.card)]).localeCompare(String(seen[groupKey(b.card)])));
@@ -3789,7 +3766,7 @@ function renderPanel(chat, res, recommended, showAll) {
     }
   }
   if (recommended) {
-    chat.recInfos = withoutGoogleClashes(cardInfos(res.events)); chat.recRes = res;
+    chat.recInfos = cardInfos(res.events); chat.recRes = res;
     curateDaily(res.events, dailyRefresh); dailyRefresh = false; paintDailyEntry(); renderHomePicks(); if (exploreWaiting) exploreOpened();
     // Background picks feed Home and Today's picks. Explore shows them only when asked ("See all picks").
     if (!chat.wantRecs) {
@@ -3801,9 +3778,7 @@ function renderPanel(chat, res, recommended, showAll) {
   delete chat.panel.dataset.tone;
   chat.panelKind = recommended ? 'rec' : 'search';
   chat.lastRes = res;
-  const allInfos = cardInfos(res.events);
-  let infos = withoutGoogleClashes(allInfos);
-  const clashes = allInfos.reduce((n, info) => n + info.rows.length, 0) - infos.reduce((n, info) => n + info.rows.length, 0);
+  let infos = cardInfos(res.events);
   chat.lastInfos = infos;
   const day = !recommended && !showAll ? chat.dayFilter : null;
   const total = infos.length;
@@ -3836,8 +3811,6 @@ function renderPanel(chat, res, recommended, showAll) {
   } else if (!day) {
     parts.push(el('div', {class: 'panel-empty'}, el('b', {text: 'Nothing matched'}), 'No matching listings for this search.'));
   }
-  if (clashes > 0) parts.push(el('p', {class: 'note', text: clashes + (clashes === 1 ? ' time was' : ' times were') +
-    ' left out because ' + (clashes === 1 ? 'it overlaps' : 'they overlap') + ' your Google Calendar.'}));
   const unverified = res.diagnostics && res.diagnostics.unverified_counts;
   if (unverified && typeof unverified === 'object') {
     const bits = Object.entries(unverified).filter(([, count]) => isNum(count) && count > 0)
@@ -4341,12 +4314,6 @@ async function showPreview(chat, turn, proposal, popup) {
   else root.append(mutationPart('', p.action === 'remove' ? p.before : p.after, false));
   if (p.conflict === true) root.append(el('div', {class: 'flag', text: 'This overlaps something already on your calendar.'}));
   else if (p.conflict == null && p.action !== 'remove') root.append(el('div', {class: 'flag', text: 'Your availability could not be checked, so this time is not confirmed as free.'}));
-  const span = p.action !== 'remove' ? p.after : null;
-  if (span && gcalConnected()) {
-    const a = new Date(span.starts_at), b = new Date(span.ends_at);
-    const hit = GCAL.events.find(g => !g.allDay && new Date(g.starts_at) < b && new Date(g.ends_at) > a && !(normTitle(g.title) === normTitle(span.title)));
-    if (hit) root.append(el('div', {class: 'flag', text: 'This overlaps “' + hit.title + '” on your Google Calendar.'}));
-  }
   const status = el('div', {role: 'status'});
   const confirmBtn = el('button', {class: 'btn solid', text: p.action === 'remove' ? 'Confirm removal' : 'Confirm'});
   const cancelBtn = el('button', {class: 'btn', text: 'Cancel'});
@@ -4370,9 +4337,7 @@ async function showPreview(chat, turn, proposal, popup) {
                     updated: 'Calendar entry updated.', removed: 'Removed from your calendar.'}[res.status];
       finish('ok', done || 'Calendar change saved.');
       popup?.onFinish(true);
-      if (res.status === 'added') { celebrate(status); gcalAfterAdd(p.after, status); }
-      else if (res.status === 'removed') gcalAfterChange('remove', p.before, null, status);
-      else if (res.status === 'edited' || res.status === 'updated') gcalAfterChange('edit', p.before, p.after, status);
+      if (res.status === 'added') celebrate(status);
       if (Array.isArray(res.entries)) { calendarEntries = res.entries; renderCalendar(); }
       else loadCalendar();
     } catch (error) {
@@ -4430,15 +4395,11 @@ function isoNY(value) {
   const date = new Date(value);
   return isNaN(date) ? '' : date.toLocaleDateString('en-CA', {timeZone: NY});
 }
-function entryDay(e) { return e.allDay ? String(e.starts_at).slice(0, 10) : isoNY(e.starts_at); }
-/** Everything on one date: this app's entries, plus Google events that aren't copies of them. */
+/** Everything on one date, earliest first. */
 function entriesOn(key) {
-  const local = calendarEntries.filter(e => isoNY(e.starts_at) === key);
-  const google = GCAL.events.filter(g => entryDay(g) === key && !local.some(l => normTitle(l.title) === normTitle(g.title) &&
-    Math.abs(new Date(l.starts_at) - new Date(g.starts_at)) < 60000));
-  return local.concat(google).sort((a, b) => (a.allDay ? 0 : new Date(a.starts_at)) - (b.allDay ? 0 : new Date(b.starts_at)));
+  return calendarEntries.filter(e => isoNY(e.starts_at) === key).sort((a, b) => new Date(a.starts_at) - new Date(b.starts_at));
 }
-function entryTone(e) { return e.google ? 'google' : e.event_id ? toneFor({title: e.title}) : 'manual'; }
+function entryTone(e) { return e.event_id ? toneFor({title: e.title}) : 'manual'; }
 function renderCalendar() {
   removeCalendarBookmarks();
   for (const button of document.querySelectorAll('.savebtn')) {
@@ -4542,31 +4503,18 @@ function renderDayView() {
   }
   view.replaceChildren(head, ...items.map(e => {
     const start = new Date(e.starts_at), end = new Date(e.ends_at);
-    const time = e.allDay ? 'All day' : isNaN(start) || isNaN(end) ? (e.start_local || 'Time unavailable')
+    const time = isNaN(start) || isNaN(end) ? (e.start_local || 'Time unavailable')
       : shortTime(start) + ' – ' + (isoNY(end) === key ? shortTime(end) : (e.end_local || shortTime(end)));
     const card = el('article', {class: 'plan', 'data-tone': entryTone(e)},
       el('div', {class: 'plan-time', text: time}),
       el('h4', {text: e.title || (e.event_id ? 'Event' : 'Busy')}),
       e.location ? el('div', {class: 'plan-where'}, icon('pin'), el('span', {text: e.location})) : '',
-      e.google ? el('span', {class: 'plan-kind', text: 'Google Calendar'}) : e.event_id ? '' : el('span', {class: 'plan-kind', text: 'Busy time'}));
+      e.event_id ? '' : el('span', {class: 'plan-kind', text: 'Busy time'}));
     const acts = el('div', {class: 'plan-acts'});
-    const page = e.google ? link(e.link, 'Open in Google') : link(e.source_url, 'Event page');
+    const page = link(e.source_url, 'Event page');
     if (page) { page.classList.add('btn', 'sm'); acts.append(page); }
     if (e.event_id) acts.append(el('button', {class: 'textbtn', text: 'Show in Explore', onclick: () => goToEvent(e.title)}));
-    if (!e.google && new Date(e.ends_at).getTime() > Date.now()) {
-      if (gcalConnected()) {
-        if (inGoogle(e)) acts.append(el('span', {class: 'plan-synced', text: 'In Google Calendar'}));
-        else acts.append(el('button', {class: 'textbtn', text: 'Copy to Google Calendar', onclick: async ev => {
-          ev.target.disabled = true;
-          try { await gcalInsert(e); toast('Copied to Google Calendar.'); gcalLoad(); }
-          catch (error) { ev.target.disabled = false; toast(error.message); }
-        }}));
-      } else {
-        const g = link(gcalTemplate(e), 'Add to Google Calendar');
-        if (g) { g.classList.add('textbtn'); acts.append(g); }
-      }
-    }
-    if (!e.google && Number.isInteger(e.entry_id)) {
+    if (Number.isInteger(e.entry_id)) {
       const twin = calendarEntries.find(o => o !== e && o.entry_id < e.entry_id && normTitle(o.title) === normTitle(e.title) &&
         o.starts_at === e.starts_at && o.ends_at === e.ends_at);
       if (twin) card.append(el('div', {class: 'plan-dup', text: 'This is a second copy of the same event.'}));
@@ -4636,7 +4584,7 @@ const KIND_PATHS = {
   plum: 'M12 3l2.6 5.6 6 .7-4.5 4.1 1.2 6L12 16.4 6.7 19.4l1.2-6L3.4 9.3l6-.7Z',                 // show up
   primary: 'M12 20s-8-5-8-11c0-2.5 2-4.5 4.3-4.5 1.6 0 3 1 3.7 2.4.7-1.4 2.1-2.4 3.7-2.4 2.3 0 4.3 2 4.3 4.5 0 6-8 11-8 11Z',
   manual: 'M12 3C7 3 3 7 3 12s4 9 9 9 9-4 9-9-4-9-9-9Z M12 7v5l3 2',                            // busy time
-  google: 'M4 6h16v14H4Z M4 10h16 M8 3v5 M16 3v5',
+  cal: 'M4 6h16v14H4Z M4 10h16 M8 3v5 M16 3v5',
 };
 const kindCache = {};
 function kindIcon(tone) {
@@ -4686,8 +4634,8 @@ function renderWeek() {
       el('span', {class: 'dn', text: p.day}),
       p.day === '1' ? el('span', {class: 'dm', text: p.month}) : '');
     for (const e of items.slice(0, 2)) {
-      const dot = el('span', {class: 'dot', 'data-tone': entryTone(e), title: (e.allDay ? '' : compactTime(e.starts_at) + ' ') + (e.title || 'Busy')},
-        el('span', {class: 'dtx'}, e.allDay ? '' : el('b', {class: 'tm', text: compactTime(e.starts_at)}), kindIcon(entryTone(e)), e.title || 'Busy'));
+      const dot = el('span', {class: 'dot', 'data-tone': entryTone(e), title: compactTime(e.starts_at) + ' ' + (e.title || 'Busy')},
+        el('span', {class: 'dtx'}, el('b', {class: 'tm', text: compactTime(e.starts_at)}), kindIcon(entryTone(e)), e.title || 'Busy'));
       if (weekSeen && e.entry_id != null && !weekSeen.has(e.entry_id)) { dot.classList.add('stamp'); stamped.push([cell, entryTone(e)]); }
       cell.append(dot);
     }
@@ -4701,7 +4649,7 @@ function renderWeek() {
   rule.setAttribute('class', 'wrule'); rule.setAttribute('aria-hidden', 'true');
   week.replaceChildren(...heads, ...cells, rule);
   if (weekObserver) { weekObserver.disconnect(); weekObserver.observe(week); } else drawWeekRule(week);
-  for (const [cell, tone] of stamped) setTimeout(() => sparkle(cell, tone === 'manual' || tone === 'google' ? 'primary' : tone, 7), 200);
+  for (const [cell, tone] of stamped) setTimeout(() => sparkle(cell, tone === 'manual' ? 'primary' : tone, 7), 200);
   if (window.RoughNotation && !$('view-prefs').hidden) {
     const dn = week.querySelector('.today .dn');
     if (dn) requestAnimationFrame(() => RoughNotation.annotate(dn, {type: 'circle', color: 'oklch(0.62 0.16 28)', strokeWidth: 2, padding: 5, animationDuration: 500}).show());
@@ -4904,7 +4852,6 @@ function renderProfile() {
   tripLabel();
   $('p_avoid').checked = draft.avoid;
   updateSaveBar();
-  renderGcalBox();
 }
 function syncOnly() {
   $('pOnly').checked = draft.only && !!draft.borough;
@@ -5083,7 +5030,6 @@ const S_ICONS = {
   check: '<path d="M12 3.5 19 6.5v5c0 4.6-3 7.7-7 9-4-1.3-7-4.4-7-9v-5Z"/><path d="m9 12 2 2 4-4"/>',
   travel: '<rect x="6" y="3.5" width="12" height="13" rx="3"/><path d="M6 11h12M9 20.5l1.5-4M15 20.5l-1.5-4"/>',
   weather: '<path d="M7 18.5h10a4 4 0 0 0 .4-8 5.5 5.5 0 0 0-10.6 1.2A3.4 3.4 0 0 0 7 18.5Z"/>',
-  google: '<rect x="4" y="5.5" width="16" height="14.5"/><path d="M4 10h16M8.5 3.5v4M15.5 3.5v4M9 15h6"/>',
   outage: '<path d="M12 4 21 19.5H3Z"/><path d="M12 10v4M12 17v.01"/>',
 };
 function sIcon(name, cls) {
@@ -5118,7 +5064,6 @@ function renderFeatures(h) {
     ['check', 150, 'Publisher checks', !!h.verify, ['Start the server without ', code('--no-verify')]],
     ['travel', 28, 'Travel times', !!h.maps_key, ['Set ', code('GOOGLE_MAPS_API_KEY')]],
     ['weather', 220, 'Weather on results', !!h.event_weather, ['Start without ', code('--no-event-weather')]],
-    ['google', 320, 'Google Calendar sync', !!GCAL.clientId, ['Set ', code('GOOGLE_OAUTH_CLIENT_ID')]],
   ];
   const nodes = feats.map(([icon, hue, name, on, how]) => el('div', {class: 'feat' + (on ? ' on' : ''), style: '--th: ' + hue},
     sIcon(icon, 'ft-ic'), el('span', {class: 'ft-name', text: name}), el('span', {class: 'ft-state', text: on ? 'On' : 'Off'}),
@@ -5138,8 +5083,6 @@ async function loadHealth() {
   try {
     const h = await raw('/api/health');
     smartSearch = h.interpreter === 'gemini';
-    GCAL.clientId = typeof h.google_client_id === 'string' && h.google_client_id ? h.google_client_id : null;
-    renderGcalBox();
     line.replaceChildren();  // only real problems show in Explore; everything else lives here
     const missing = String(h.catalog || '').includes('(missing!)');
     if (missing) line.append(el('span', {class: 'bad', text: 'Event catalog missing'}));
@@ -5204,8 +5147,7 @@ async function loadFreshness() {
 }
 function renderLocalInfo() {
   const rows = [['Session', el('span', {class: 'mono', text: sid ? sid.slice(0, 8) + '…' : 'none'})],
-    ['Chats', String(chats.size)],
-    ['Google Calendar', gcalConnected() ? badge('Connected', 'on') : badge('Not connected')]];
+    ['Chats', String(chats.size)]];
   $('localInfo').replaceChildren(...rows.flatMap(([name, value]) => [el('dt', {text: name}), el('dd', {}, value)]));
   renderTiles();
 }
@@ -5288,149 +5230,6 @@ $('copyTrace').onclick = async () => {
 function renderTrace() {
   const chat = current();
   $('trace').textContent = chat && chat.debug ? JSON.stringify(chat.debug, null, 2) : 'No reply yet.';
-}
-
-/* ================= Google Calendar ================= */
-// Optional. With GOOGLE_OAUTH_CLIENT_ID on the server, the person can connect Google Calendar in the browser
-// (Google Identity Services, scope calendar.events). The access token lives only in this page's memory.
-// Without it, every calendar entry still offers an "Add to Google Calendar" link that needs no setup.
-const GCAL = {clientId: null, token: null, expires: 0, events: [], mirror: true, error: ''};
-try { GCAL.mirror = localStorage.getItem('cea_gmirror') !== 'off'; } catch (_) {}
-const GCAL_EVENTS = 'https://www.googleapis.com/calendar/v3/calendars/primary/events';
-let gisPromise = null;
-function loadGis() {
-  if (!gisPromise) gisPromise = new Promise((resolve, reject) => {
-    const tag = document.createElement('script');
-    tag.src = 'https://accounts.google.com/gsi/client'; tag.async = true;
-    tag.onload = () => resolve();
-    tag.onerror = () => { gisPromise = null; reject(new Error('Google sign-in could not load')); };
-    document.head.append(tag);
-  });
-  return gisPromise;
-}
-function gcalConnected() { return !!GCAL.token && Date.now() < GCAL.expires; }
-async function gcalConnect() {
-  GCAL.error = '';
-  try {
-    await loadGis();
-    const client = google.accounts.oauth2.initTokenClient({
-      client_id: GCAL.clientId, scope: 'https://www.googleapis.com/auth/calendar.events',
-      callback: resp => {
-        if (resp.error) { GCAL.error = resp.error_description || resp.error; renderGcalBox(); return; }
-        GCAL.token = resp.access_token;
-        GCAL.expires = Date.now() + (Number(resp.expires_in) || 3600) * 1000 - 60000;
-        toast('Google Calendar connected.');
-        renderGcalBox(); gcalLoad();
-      },
-      error_callback: err => { GCAL.error = err && err.type === 'popup_closed' ? '' : 'Google sign-in didn’t finish.'; renderGcalBox(); },
-    });
-    client.requestAccessToken();
-  } catch (error) { GCAL.error = error.message; renderGcalBox(); }
-}
-function gcalDisconnect() {
-  if (GCAL.token && window.google && google.accounts) google.accounts.oauth2.revoke(GCAL.token, () => {});
-  GCAL.token = null; GCAL.events = [];
-  renderGcalBox(); renderCalendar();
-  toast('Google Calendar disconnected.');
-}
-async function gfetch(url, opts) {
-  if (!gcalConnected()) throw new Error('Connect Google Calendar first.');
-  const res = await fetch(url, Object.assign({}, opts, {headers: {Authorization: 'Bearer ' + GCAL.token, 'Content-Type': 'application/json'}}));
-  if (res.status === 401) { GCAL.token = null; renderGcalBox(); throw new Error('Google sign-in expired. Reconnect to continue.'); }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data.error && data.error.message) || ('Google Calendar error ' + res.status));
-  return data;
-}
-async function gcalLoad() {
-  if (!gcalConnected()) return;
-  try {
-    const q = new URLSearchParams({timeMin: new Date(Date.now() - 31 * 86400000).toISOString(),
-      timeMax: new Date(Date.now() + 180 * 86400000).toISOString(), singleEvents: 'true', orderBy: 'startTime', maxResults: '250'});
-    const data = await gfetch(GCAL_EVENTS + '?' + q);
-    GCAL.events = (data.items || []).filter(i => i.status !== 'cancelled' && i.start).map(i => ({
-      google: true, id: String(i.id || ''), title: String(i.summary || 'Busy'), location: i.location ? String(i.location) : '', link: i.htmlLink || '',
-      allDay: !i.start.dateTime, starts_at: i.start.dateTime || i.start.date,
-      ends_at: (i.end && (i.end.dateTime || i.end.date)) || i.start.dateTime || i.start.date}));
-    GCAL.error = '';
-  } catch (error) { GCAL.error = error.message; }
-  renderGcalBox(); renderCalendar();
-}
-function gcalInsert(entry) {
-  return gfetch(GCAL_EVENTS, {method: 'POST', body: JSON.stringify({
-    summary: entry.title || 'Community event', location: entry.location || undefined,
-    description: safeUrl(entry.source_url) ? 'Details: ' + entry.source_url : undefined,
-    start: {dateTime: entry.starts_at}, end: {dateTime: entry.ends_at}})});
-}
-/** The Google copy of an app entry (same title, same start), if this page made or found one. */
-function googleTwin(entry) {
-  return entry ? GCAL.events.find(g => g.id && normTitle(g.title) === normTitle(entry.title) &&
-    Math.abs(new Date(g.starts_at) - new Date(entry.starts_at)) < 60000) || null : null;
-}
-/** After a confirmed removal or edit: change the Google copy the same way (connected + switched on). */
-function gcalAfterChange(action, before, after, status) {
-  if (!gcalConnected() || !GCAL.mirror) return;
-  const twin = googleTwin(before);
-  if (!twin) return;
-  const url = GCAL_EVENTS + '/' + encodeURIComponent(twin.id);
-  const job = action === 'remove' ? gfetch(url, {method: 'DELETE'})
-    : gfetch(url, {method: 'PATCH', body: JSON.stringify({summary: after.title || twin.title, location: after.location || undefined,
-        start: {dateTime: after.starts_at}, end: {dateTime: after.ends_at}})});
-  job.then(() => { status.append(el('div', {class: 'flag ok', text: action === 'remove' ? 'Also removed from your Google Calendar.' : 'Also changed in your Google Calendar.'})); gcalLoad(); })
-    .catch(error => status.append(el('div', {class: 'flag err', text: 'Google Calendar not updated: ' + error.message})));
-}
-/** Google's own "create event" page, prefilled. Works without any setup; the person saves it there. */
-function gcalTemplate(e) {
-  const f = d => { const x = new Date(d); return isNaN(x) ? '' : x.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, ''); };
-  const a = f(e.starts_at), b = f(e.ends_at);
-  if (!a || !b) return null;
-  const u = new URL('https://calendar.google.com/calendar/render');
-  u.searchParams.set('action', 'TEMPLATE');
-  u.searchParams.set('text', e.title || 'Community event');
-  u.searchParams.set('dates', a + '/' + b);
-  if (e.location) u.searchParams.set('location', e.location);
-  if (safeUrl(e.source_url)) u.searchParams.set('details', e.source_url);
-  return u.href;
-}
-function inGoogle(entry) {
-  return GCAL.events.some(g => normTitle(g.title) === normTitle(entry.title) && Math.abs(new Date(g.starts_at) - new Date(entry.starts_at)) < 60000);
-}
-/** After a confirmed add: copy it to Google (connected + switched on) or offer the prefilled link. */
-function gcalAfterAdd(entry, status) {
-  if (!entry) return;
-  if (gcalConnected() && GCAL.mirror) {
-    gcalInsert(entry).then(() => { status.append(el('div', {class: 'flag ok', text: 'Also added to your Google Calendar.'})); gcalLoad(); })
-      .catch(error => status.append(el('div', {class: 'flag err', text: 'Not copied to Google Calendar: ' + error.message})));
-    return;
-  }
-  const a = link(gcalTemplate(entry), 'Add to Google Calendar');
-  if (a) { a.classList.add('btn', 'sm'); status.append(el('div', {class: 'gcal-after'}, a)); }
-}
-function renderGcalBox() {
-  const box = $('gcalBox');
-  if (box) {
-    const head = el('div', {class: 'gcal-head'}, icon('calendar'), el('b', {text: 'Google Calendar'}));
-    const parts = [head];
-    if (!GCAL.clientId) parts.push(el('p', {class: 'muted', text: 'Each entry in your calendar has an “Add to Google Calendar” link.'}));
-    else if (!gcalConnected()) {
-      parts.push(el('button', {class: 'btn', type: 'button', text: 'Connect Google Calendar', onclick: gcalConnect}));
-    } else {
-      head.append(badge('Connected', 'on'));
-      const mirror = el('input', {type: 'checkbox'});
-      mirror.checked = GCAL.mirror;
-      mirror.onchange = () => { GCAL.mirror = mirror.checked; try { localStorage.setItem('cea_gmirror', mirror.checked ? 'on' : 'off'); } catch (_) {} };
-      parts.push(el('label', {class: 'switch'}, mirror, el('span', {class: 'track', 'aria-hidden': 'true'}), el('span', {text: 'Copy calendar changes I confirm to Google Calendar'})),
-        el('p', {class: 'muted', text: GCAL.events.length + ' Google events show in your calendar here.'}),
-        el('button', {class: 'textbtn', type: 'button', text: 'Disconnect', onclick: gcalDisconnect}));
-    }
-    if (GCAL.error) parts.push(el('p', {class: 'gcal-err', text: GCAL.error}));
-    box.replaceChildren(...parts);
-  }
-  const foot = $('calGoogle');
-  if (foot) {
-    if (!GCAL.clientId) foot.replaceChildren();
-    else if (!gcalConnected()) foot.replaceChildren(el('button', {class: 'textbtn', text: 'Connect Google Calendar', onclick: gcalConnect}));
-    else foot.replaceChildren(el('button', {class: 'textbtn', text: 'Refresh Google events', onclick: gcalLoad}));
-  }
 }
 
 /* ================= feedback: toast + sparkle ================= */
@@ -6242,7 +6041,7 @@ if ($('horizonLine')) {
     io.observe($('horizonLine'));
   } else $('horizonLine').classList.add('risen');
 }
-$('wkCalIc').replaceChildren(kindIcon('google'));
+$('wkCalIc').replaceChildren(kindIcon('cal'));
 try { applyRestTitle(localStorage.getItem('cea_resttitle')); } catch (_) {}
 try { applyPicks(localStorage.getItem('cea_picks') || 'shadow'); } catch (_) { applyPicks('shadow'); }
 try { applyQs(localStorage.getItem('cea_qs')); } catch (_) { applyQs('tiles'); }
