@@ -108,6 +108,20 @@ optional.
    `code/scrape_events.py` load it at startup without overriding variables
    already exported in the shell.
 
+   For live chat, enrichment, and travel/weather features, set up these keys in
+   `.env`:
+
+   - **Gemini.** [Create a Gemini API key in Google AI Studio](https://aistudio.google.com/apikey)
+     and set `GEMINI_API_KEY`. The app uses the Gemini Developer API (`v1beta`)
+     with [Gemini 3.1 Flash-Lite](https://aistudio.google.com/docs/models/gemini-3.1-flash-lite)
+     (`gemini-3.1-flash-lite`) by default.
+   - **Google Maps Platform.** [Set up a Google Cloud project with billing](https://developers.google.com/maps/get-started),
+     enable [Routes API (v2)](https://developers.google.com/maps/documentation/routes/get-api-key),
+     [Geocoding API (v3)](https://developers.google.com/maps/documentation/geocoding/guides-v3/start),
+     and [Weather API (v1)](https://developers.google.com/maps/documentation/weather/get-api-key),
+     and set `GOOGLE_MAPS_API_KEY` to a key from that project. The key must allow
+     access to all three APIs.
+
 3. **Download the local ranking models.**
 
    ```bash
@@ -120,14 +134,18 @@ optional.
 4. **Build or refresh the event catalog.**
 
    ```bash
-   .venv/bin/python code/scrape_events.py --db data/events.sqlite --gemini-max-requests 0
+   .venv/bin/python code/scrape_events.py --db data/events.sqlite
    ```
 
    This fetches current public publisher calendars and creates or updates the
-   gitignored SQLite catalog. It may take several minutes. `--gemini-max-requests 0`
-   disables optional Gemini metadata enrichment and uses no Gemini quota. Exit
-   status `1` means at least one source failed while others may have imported;
-   check the printed per-source output or the Status panel.
+   gitignored SQLite catalog. With a Gemini key configured in `.env`, it also
+   enriches listings with metadata. It may take several minutes. Exit status
+   `1` means at least one source failed while others may have imported. Check
+   the printed per-source output or the Status panel.
+
+   Add `--gemini-max-requests N` to cap Gemini requests for this refresh, or use
+   `--gemini-max-requests 0` to skip enrichment. Limiting or skipping enrichment
+   can leave event metadata less complete.
 
 5. **Start the server.**
 
@@ -168,7 +186,7 @@ Do not put Gemini or Google Maps keys in frontend code, the database, or git.
 Manual refresh:
 
 ```bash
-.venv/bin/python code/scrape_events.py --db data/events.sqlite --gemini-max-requests 0
+.venv/bin/python code/scrape_events.py --db data/events.sqlite
 ```
 
 The scraper uses a lock file beside the database to prevent overlapping writers.
@@ -177,11 +195,12 @@ in `source_refresh_status`. The Status panel can display freshness and can start
 the same refresh path with Gemini enrichment disabled. `deploy/daily-refresh.cron.example`
 is an inactive example for operators who intentionally want a scheduled refresh.
 
-If Gemini keys are configured and `--gemini-max-requests` is not `0`, the scraper
-can enrich uncached listings with structured metadata such as attendance mode,
-setting, and event type. Omitting the flag means no per-run request cap; pass a
-small positive integer when testing. Enrichment retries temporary failures at
-most twice, stops on quota/non-retryable errors, and preserves already committed
+With Gemini keys configured, the scraper can enrich uncached listings with
+structured metadata such as attendance mode, setting, and event type. Omitting
+`--gemini-max-requests` means no per-run request cap. Pass a small positive integer
+when testing, or use `--gemini-max-requests 0` to refresh without Gemini enrichment.
+Enrichment retries temporary failures at most twice, stops on quota/non-retryable
+errors, and preserves already committed
 publisher data. Search uses cached enrichment only; it does not call Gemini for
 metadata at request time.
 
